@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import OSLog
+import Security
 import WebKit
 
 /// An extension a profile has installed, and what the user allowed it to do.
@@ -47,12 +48,16 @@ final class WebExtensionStore {
 
     private(set) var installed: [InstalledExtension] = []
     private(set) var loadErrors: [String: String] = [:]
+    private(set) var backgroundErrors: [String: String] = [:]
     /// Changes whenever an extension's button changes, so toolbars redraw.
     private(set) var actionRevision = 0
     /// Store extensions being downloaded, so their store page shows progress.
     private(set) var installingStoreIDs: Set<String> = []
     @ObservationIgnored private(set) var contexts: [String: WKWebExtensionContext] = [:]
 
+    @ObservationIgnored private var loggedRuntimeErrors: [String: Set<String>] = [:]
+    @ObservationIgnored private var loadAttempts: [String: UUID] = [:]
+    @ObservationIgnored private var resourceCopies: [String: SafariResources] = [:]
     let controller: WKWebExtensionController
     /// Whether extensions can be installed, which needs a folder to keep them in.
     let canInstall: Bool
@@ -240,9 +245,21 @@ final class WebExtensionStore {
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 
+    func pageConfiguration(for url: URL) -> WKWebViewConfiguration? {
+        contexts.values.first { context in
+            let base = context.baseURL
+            return base.scheme == url.scheme && base.host() == url.host() && base.port == url.port
+        }?.webViewConfiguration
+    }
+
     /// Opens the extension's settings page in a new tab of the frontmost window.
     func openOptions(for id: String) {
-        guard let url = contexts[id]?.optionsPageURL else { return }
+        guard let context = contexts[id] else { return }
+        openOptions(for: context)
+    }
+
+    func openOptions(for context: WKWebExtensionContext) {
+        guard let url = context.optionsPageURL else { return }
         if let browser = windows().first {
             browser.open(url, inNewTab: true)
             browser.window?.makeKeyAndOrderFront(nil)
@@ -260,11 +277,6 @@ final class WebExtensionStore {
 
     func action(of id: String, in browser: BrowserModel) -> WKWebExtension.Action? {
         contexts[id]?.action(for: browser.activeTab?.extensionTab)
-    }
-
-    /// Items the extensions add to a page's context menu.
-    func menuItems(for tab: BrowserTab) -> [NSMenuItem] {
-        loadedContexts.flatMap { $0.context.menuItems(for: tab.extensionTab) }
     }
 
     func actionDidChange() {
@@ -325,13 +337,31 @@ final class WebExtensionStore {
 
     // MARK: Loading
 
-    private func load(_ record: InstalledExtension, webExtension: WKWebExtension? = nil) async {
-        guard contexts[record.id] == nil else { return }
+    private func load(_ record: InstalledExtension, webExtension suppliedExtension: WKWebExtension? = nil) async {
+        let id = record.id
+        guard contexts[id] == nil, loadAttempts[id] == nil, self.record(withID: id)?.isEnabled == true else { return }
+        let attempt = UUID()
+        loadAttempts[id] = attempt
+        defer {
+            if loadAttempts[id] == attempt { loadAttempts[id] = nil }
+        }
         do {
-            let webExtension = if let webExtension { webExtension } else { try await makeExtension(for: record) }
-            guard self.record(withID: record.id)?.isEnabled == true, contexts[record.id] == nil else { return }
+            let runtimeID = Self.runtimeIdentifier(for: record)
+            let webExtension: WKWebExtension
+            var copy: SafariResources?
+            if runtimeID == "net.tampermonkey.SafariWebExt.Extension (G3XV72R5TC)",
+               case .app(let path) = record.source, let resources = Bundle(path: path)?.resourceURL {
+                let staged = try await Task.detached { try SafariResources(tampermonkey: resources) }.value
+                copy = staged
+                webExtension = try await WKWebExtension(resourceBaseURL: staged.directory)
+            } else if let suppliedExtension {
+                webExtension = suppliedExtension
+            } else {
+                webExtension = try await makeExtension(for: record)
+            }
+            guard loadAttempts[id] == attempt, let record = self.record(withID: id), record.isEnabled else { return }
             let context = WKWebExtensionContext(for: webExtension)
-            context.uniqueIdentifier = record.id
+            context.uniqueIdentifier = runtimeID
             context.inspectionName = record.name
             #if DEBUG
             context.isInspectable = true
@@ -349,7 +379,9 @@ final class WebExtensionStore {
                 context.setPermissionStatus(.deniedExplicitly, for: pattern)
             }
             try controller.load(context)
+            resourceCopies[record.id] = copy
             contexts[record.id] = context
+            recordRuntimeErrors(context, for: id)
             loadErrors[record.id] = nil
             modify(record.id) {
                 $0.name = Self.name(of: webExtension)
@@ -357,15 +389,45 @@ final class WebExtensionStore {
             }
             actionRevision += 1
         } catch {
-            loadErrors[record.id] = error.localizedDescription
+            guard loadAttempts[id] == attempt else { return }
+            loadErrors[id] = error.localizedDescription
             Self.log.error("Couldn’t load \(record.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
 
     private func unload(_ id: String) {
+        loadAttempts[id] = nil
+        loadErrors[id] = nil
+        backgroundErrors[id] = nil
+        loggedRuntimeErrors[id] = nil
         guard let context = contexts.removeValue(forKey: id) else { return }
         try? controller.unload(context)
+        resourceCopies[id] = nil
         actionRevision += 1
+    }
+
+    // Safari Tampermonkey only recognises its own UI on Safari’s extension scheme.
+    // Adapt that one constant in a private copy. Keep WebKit’s native event objects
+    // intact: proxying them prevents runtime.onMessage and onConnect delivery.
+    private final class SafariResources: Sendable {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+
+        init(tampermonkey resources: URL) throws {
+            let manager = FileManager.default
+            do {
+                try manager.copyItem(at: resources, to: directory)
+                let script = directory.appending(path: "background.js")
+                let source = try String(contentsOf: script, encoding: .utf8)
+                let adapted = source.replacingOccurrences(of: #"INTERNAL_PAGE_PROTOCOLS:["safari-web-extension:"]"#,
+                                                          with: #"INTERNAL_PAGE_PROTOCOLS:["webkit-extension:"]"#)
+                if adapted != source { try adapted.write(to: script, atomically: true, encoding: .utf8) }
+            } catch {
+                try? manager.removeItem(at: directory)
+                throw error
+            }
+        }
+
+        deinit { try? FileManager.default.removeItem(at: directory) }
     }
 
     private func makeExtension(for record: InstalledExtension) async throws -> WKWebExtension {
@@ -374,6 +436,22 @@ final class WebExtensionStore {
             return try await WKWebExtension(appExtensionBundle: bundle)
         }
         return try await WKWebExtension(resourceBaseURL: await fileURL(forID: record.id))
+    }
+
+    /// Tampermonkey for Safari expects its signed bundle and team identity in runtime.id.
+    private static func runtimeIdentifier(for record: InstalledExtension) -> String {
+        guard case .app(let path) = record.source,
+              Bundle(path: path)?.bundleIdentifier == "net.tampermonkey.SafariWebExt.Extension" else { return record.id }
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(URL(filePath: path) as CFURL, [], &code) == errSecSuccess,
+              let code,
+              SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let signing = information as? [String: Any],
+              let identifier = signing[kSecCodeInfoIdentifier as String] as? String,
+              let team = signing[kSecCodeInfoTeamIdentifier as String] as? String else { return record.id }
+        return "\(identifier) (\(team))"
     }
 
     /// Keeps what the user allowed or refused when the extension asks while it runs.
@@ -429,7 +507,7 @@ final class WebExtensionStore {
             } else {
                 try fileManager.copyItem(at: staged, to: unpacked)
             }
-            try ExtensionCompatibility.patch(directory: unpacked)
+            try ExtensionCompatibility.patch(directory: unpacked, extensionID: id)
             let destination = folder.appending(path: id)
             for existing in [folder.appending(path: "\(id).zip"), destination]
             where fileManager.fileExists(atPath: existing.path) {
@@ -448,7 +526,7 @@ final class WebExtensionStore {
         if FileManager.default.fileExists(atPath: archive.path) {
             try await moveIntoPlace(archive, id: id)
         } else {
-            try await Task.detached { try ExtensionCompatibility.patch(directory: directory) }.value
+            try await Task.detached { try ExtensionCompatibility.patch(directory: directory, extensionID: id) }.value
         }
         return directory
     }
@@ -546,6 +624,29 @@ final class WebExtensionStore {
         controller.didChangeTabProperties(properties, for: tab.extensionTab)
     }
 
+    private func recordRuntimeErrors(_ context: WKWebExtensionContext, for id: String) {
+        let errors = context.errors
+        backgroundErrors[id] = errors.first {
+            let error = $0 as NSError
+            return error.domain == WKWebExtensionContext.errorDomain &&
+                error.code == WKWebExtensionContext.Error.backgroundContentFailedToLoad.rawValue
+        }?.localizedDescription
+        let messages = Set(errors.map(\.localizedDescription))
+        let newMessages = messages.subtracting(loggedRuntimeErrors[id] ?? [])
+        loggedRuntimeErrors[id] = messages
+        for message in newMessages {
+            #if DEBUG
+            if message.contains("Athas AdGuard timing:") {
+                Self.log.notice("\(message, privacy: .public)")
+            } else {
+                Self.log.debug("\(context.inspectionName ?? id, privacy: .public): \(message, privacy: .public)")
+            }
+            #else
+            Self.log.error("\(context.inspectionName ?? id, privacy: .public): \(message, privacy: .private)")
+            #endif
+        }
+    }
+
     private func observeWindowsAndPermissions() {
         // Only a browser window becoming main changes the focused window: popovers, panels, and Settings don't.
         observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification,
@@ -559,12 +660,12 @@ final class WebExtensionStore {
             }
         })
         observers.append(NotificationCenter.default.addObserver(forName: WKWebExtensionContext.errorsDidUpdateNotification,
-                                                                object: nil, queue: .main) { note in
-            let context = note.object as? WKWebExtensionContext
-            let name = context?.webExtension.displayName ?? "Extension"
-            let errors = context?.errors.map(\.localizedDescription) ?? []
-            for error in errors {
-                Self.log.error("\(name, privacy: .public): \(error, privacy: .public)")
+                                                                object: nil, queue: .main) { [weak self] note in
+            let identifier = (note.object as? WKWebExtensionContext).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, let (id, context) = self.contexts.first(where: { ObjectIdentifier($0.value) == identifier })
+                else { return }
+                self.recordRuntimeErrors(context, for: id)
             }
         })
         let permissionNotifications: [Notification.Name] = [

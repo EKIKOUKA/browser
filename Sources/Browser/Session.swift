@@ -32,6 +32,7 @@ struct WindowSession: Codable, Equatable, Sendable {
     /// The profile the window reopens in. Windows saved before profiles have none, and reopen in the profile the
     /// browser's data moved into.
     var profileID: UUID?
+    var frame: NSRect? = nil
 }
 
 struct SessionSnapshot: Codable, Equatable, Sendable {
@@ -54,6 +55,7 @@ final class SessionStore {
     @ObservationIgnored private var browsers: [WeakBrowser] = []
     /// Saved windows waiting for a window to restore them into.
     @ObservationIgnored private var pendingWindows: [WindowSession]
+    @ObservationIgnored private var startupFrame: NSRect?
     /// Windows already asked to open for `pendingWindows`, which shouldn't ask for more.
     @ObservationIgnored private var windowsBeingOpened = 0
     @ObservationIgnored private var isTerminating = false
@@ -72,6 +74,7 @@ final class SessionStore {
         let saved = file?.readNow().flatMap { try? PropertyListDecoder().decode(SessionSnapshot.self, from: $0) }
             ?? SessionSnapshot()
         pendingWindows = restoresWindows ? saved.windows : []
+        startupFrame = (saved.windows.first ?? saved.closedWindows.first)?.frame
         reopenableWindows = !restoresWindows && !saved.windows.isEmpty ? saved.windows
             : saved.windows.isEmpty ? saved.closedWindows : []
         _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
@@ -116,7 +119,12 @@ final class SessionStore {
             observeBrowsers()
             scheduleSave()
         }
-        guard let index = pendingWindows.firstIndex(where: { $0.profileID == browser.profileID }) else { return [] }
+        let fallbackFrame = startupFrame
+        startupFrame = nil
+        guard let index = pendingWindows.firstIndex(where: { $0.profileID == browser.profileID }) else {
+            if let fallbackFrame { browser.restoreWindowFrame(fallbackFrame) }
+            return []
+        }
         browser.restoreSession(pendingWindows.remove(at: index))
         if windowsBeingOpened > 0 {
             windowsBeingOpened -= 1

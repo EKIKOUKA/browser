@@ -22,6 +22,7 @@ struct AddressField: NSViewRepresentable {
     var edit: (String) -> Void
     /// Returns whether the command was handled, otherwise the field handles it as usual.
     var perform: (Command) -> Bool
+    var focusOnMount = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -44,6 +45,10 @@ struct AddressField: NSViewRepresentable {
         field.delegate = context.coordinator
         field.didBecomeFocused = { [weak coordinator = context.coordinator] in
             coordinator?.setFocused(true)
+        }
+        if focusOnMount {
+            context.coordinator.monitorOutsideClicks(for: field)
+            field.focus()
         }
         return field
     }
@@ -76,11 +81,33 @@ struct AddressField: NSViewRepresentable {
         }
     }
 
+    static func dismantleNSView(_ field: FocusableTextField, coordinator: Coordinator) {
+        coordinator.stopMonitoringOutsideClicks()
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: AddressField
         var focusRequest: Int
         var blurRequest: Int
+        private var mouseMonitor: Any?
+
+        func monitorOutsideClicks(for field: FocusableTextField) {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak field] event in
+                MainActor.assumeIsolated {
+                    guard let field, let window = field.window, event.window === window,
+                          field.currentEditor() != nil,
+                          !field.convert(field.bounds, to: nil).contains(event.locationInWindow) else { return }
+                    window.makeFirstResponder(nil)
+                }
+                return event
+            }
+        }
+
+        func stopMonitoringOutsideClicks() {
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+            mouseMonitor = nil
+        }
 
         init(_ parent: AddressField) {
             self.parent = parent

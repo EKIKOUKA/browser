@@ -98,6 +98,8 @@ private struct GeneralSettings: View {
     @AppStorage(SearchEngine.storageKey) private var searchEngine = SearchEngine.google
     @AppStorage(NewTabPage.storageKey) private var newTabPage = NewTabPage.startPage
     @AppStorage(SessionPreferences.restoresWindowsKey) private var restoresWindows = true
+    @AppStorage(PlaybackPreferences.blocksVideoAutoplayKey) private var blocksVideoAutoplay = false
+    @AppStorage(TabSuspender.idleMinutesKey) private var tabSuspensionMinutes = TabSuspender.defaultIdleMinutes
 
     var body: some View {
         Form {
@@ -108,7 +110,9 @@ private struct GeneralSettings: View {
                             .foregroundStyle(.secondary)
                     } else {
                         Button("Make Browser the Default Browser") {
-                            Task { await defaultBrowser.makeDefault() }
+                            Task {
+                                await defaultBrowser.makeDefault()
+                            }
                         }
                     }
                 }
@@ -125,9 +129,21 @@ private struct GeneralSettings: View {
                         Text(page.title).tag(page)
                     }
                 }
+                Picker("Suspend inactive tabs after", selection: $tabSuspensionMinutes) {
+                    ForEach(TabSuspender.idleMinuteOptions, id: \.self) { minutes in
+                        Text(minutes == 1 ? "1 minute" : "\(minutes) minutes").tag(minutes)
+                    }
+                }
                 Toggle(isOn: $restoresWindows) {
                     Text("Reopen windows from last session on launch")
                     Text("When off, History ▸ Reopen All Windows from Last Session opens them.")
+                }
+            }
+
+            Section("Playback") {
+                Toggle(isOn: $blocksVideoAutoplay) {
+                    Text("Block video autoplay")
+                    Text("Require a click or key press to start videos on any site. Applies to new tabs.")
                 }
             }
 
@@ -339,7 +355,7 @@ private struct PasswordSettings: View {
 }
 
 private struct AppearanceSettings: View {
-    @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.horizontal
+    @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.compact
     @AppStorage(BookmarksBarVisibility.storageKey) private var bookmarksBarVisibility = BookmarksBarVisibility.always
 
     var body: some View {

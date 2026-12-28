@@ -25,11 +25,19 @@ struct BrowserWindow: View {
     @State private var hoverCardTabID: UUID?
     @State private var isFullScreen = false
     @State private var addressIsFocused = false
+    @State private var compactRestoreFrame: NSRect?
+    @State private var compactAddressTabID: UUID?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @AppStorage(BookmarksBarVisibility.storageKey) private var bookmarksBarVisibility = BookmarksBarVisibility.always
-    @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.horizontal
+    @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.compact
     @AppStorage(TabLayout.hiddenStorageKey) private var tabsHidden = false
+
+    private var showsCompactTabs: Bool { tabLayout == .compact && !tabsHidden }
+
+    private var isEditingCompactAddress: Bool {
+        showsCompactTabs && compactAddressTabID != nil && compactAddressTabID == browser.activeTabID
+    }
 
     private var bookmarks: BookmarkStore {
         browser.bookmarks
@@ -108,6 +116,11 @@ struct BrowserWindow: View {
         .animation(.snappy(duration: 0.25), value: tabsHidden)
         .onChange(of: tabLayout) { _, _ in hoverCardTabID = nil }
         .onChange(of: tabsHidden) { _, _ in hoverCardTabID = nil }
+        .onChange(of: showsCompactTabs) { _, _ in compactAddressTabID = nil }
+        .onChange(of: browser.addressFocusRequest) { _, _ in
+            guard showsCompactTabs else { return }
+            compactAddressTabID = browser.activeTabID
+        }
         .background {
             WindowGlassBackground(isDark: browser.isPrivate)
             if browser.isPrivate {
@@ -117,12 +130,16 @@ struct BrowserWindow: View {
                 profile.color.color.opacity(0.12).ignoresSafeArea()
             }
         }
-        .background(WindowChromeConfigurator(titlebarHeight: tabsHidden ? BrowserChrome.navigationBarHeight
-                                                                         : BrowserChrome.titlebarHeight(for: tabLayout),
+        .background(WindowChromeConfigurator(titlebarHeight: windowChromeHeight,
                                              isFullScreen: $isFullScreen,
-                                             onWindowChange: { [browser] in browser.window = $0 }) {
+                                             onWindowChange: { [browser] in browser.window = $0 },
+                                             handleKeyDown: { [weak browser] event in
+            guard let browser else { return false }
+            return Self.handleBrowserShortcut(event, browser: browser)
+        }) {
             session?.detach(browser)
             browser.extensions?.didCloseWindow(browser)
+            browser.tabs.forEach { $0.releasePage() }
             browser.onTabsChange?()
         })
         .ignoresSafeArea(.container, edges: .top)
@@ -137,17 +154,25 @@ struct BrowserWindow: View {
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             if let url = activity.webpageURL, ExternalURLRouter.canOpen(url) { browser.open(url, inNewTab: !browser.isBlank) }
         }
-        .onChange(of: browser.activeTabID) { _, _ in
+        .onChange(of: browser.activeTabID) { _, activeTabID in
+            if compactAddressTabID != nil && compactAddressTabID != activeTabID {
+                compactAddressTabID = nil
+                addressIsFocused = false
+            }
             address = browser.activeTab?.url?.absoluteString ?? ""
+            completionStart = nil
             closeSuggestions()
             browser.isEditingBookmark = false
         }
         .onChange(of: addressIsFocused) { _, isFocused in
             guard !isFocused else { return }
+            let focusRequest = browser.addressFocusRequest
             // A click on a suggestion takes focus first, so the list stays a moment for the click to land.
             Task {
                 try? await Task.sleep(for: .milliseconds(150))
-                if !addressIsFocused { closeSuggestions() }
+                guard !addressIsFocused, browser.addressFocusRequest == focusRequest else { return }
+                closeSuggestions()
+                compactAddressTabID = nil
             }
         }
         .sheet(isPresented: $browser.isShowingClearData) {
@@ -177,7 +202,7 @@ struct BrowserWindow: View {
             if !initialURLs.isEmpty {
                 browser.openInNewTabs(initialURLs)
             }
-            if browser.activeTab?.isNewTab == true {
+            if !showsCompactTabs && browser.activeTab?.isNewTab == true {
                 browser.requestAddressFocus()
             }
         }
@@ -242,6 +267,7 @@ struct BrowserWindow: View {
             if suggestions.isEmpty {
                 address = browser.activeTab?.url?.absoluteString ?? ""
                 typedAddress = address
+                if isEditingCompactAddress { finishEditingAddress() }
             } else {
                 address = typedAddress
                 closeSuggestions()
@@ -263,6 +289,10 @@ struct BrowserWindow: View {
         closeSuggestions()
         completionStart = nil
         addressBlurRequest += 1
+        if isEditingCompactAddress {
+            compactAddressTabID = nil
+            addressIsFocused = false
+        }
     }
 
     private func closeSuggestions() {
@@ -275,16 +305,37 @@ struct BrowserWindow: View {
     /// With the tabs hidden, the navigation bar is the top row and makes room for the window controls.
     private var mainColumn: some View {
         let leadingInset = tabLayout == .vertical && !tabsHidden ? 0 : BrowserChrome.edgeInset
-        let navigationLeading = tabsHidden && !isFullScreen
-            ? BrowserChrome.windowButtonsTrailing(titlebarHeight: BrowserChrome.navigationBarHeight) + 8
+        let compactPage = tabLayout == .compact
+        let pageShape = RoundedRectangle(cornerRadius: compactPage ? 0 : 12, style: .continuous)
+        let navigationLeading = (tabsHidden || tabLayout == .compact) && !isFullScreen
+            ? BrowserChrome.windowButtonsTrailing(titlebarHeight: windowChromeHeight) + 8
             : leadingInset
 
         return VStack(spacing: 0) {
-            navigationBar
-                .padding(.leading, navigationLeading)
-                .privateChrome(browser.isPrivate)
+            VStack(spacing: 0) {
+                if showsCompactTabs { Color.clear.frame(height: compactDragBandHeight) }
+                navigationBar
+                    .padding(.leading, navigationLeading)
+                    .background(alignment: .leading) {
+                        if !showsCompactTabs {
+                            BrowserWindowDragArea()
+                                .frame(width: navigationLeading)
+                        }
+                    }
+                if showsCompactTabs { Color.clear.frame(height: compactDragBandHeight) }
+            }
+            .background {
+                if showsCompactTabs { Color(nsColor: .textBackgroundColor) }
+            }
+            .overlay(alignment: .top) {
+                if showsCompactTabs { compactWindowDragBand }
+            }
+            .overlay(alignment: .bottom) {
+                if showsCompactTabs { compactWindowDragBand }
+            }
+            .privateChrome(browser.isPrivate)
 
-            if bookmarksBarVisibility.isVisible(onNewTab: browser.activeTab?.isNewTab ?? true) {
+            if !bookmarks.root.isEmpty && bookmarksBarVisibility.isVisible(onNewTab: browser.activeTab?.isNewTab ?? true) {
                 BookmarksBar(bookmarks: bookmarks, browser: browser)
                     .padding(.leading, leadingInset - BrowserChrome.edgeInset)
                     .padding(.bottom, 4)
@@ -301,13 +352,14 @@ struct BrowserWindow: View {
                         webView(for: tab)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(pageShape)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    if !compactPage {
+                        pageShape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    }
                 }
-                .padding(.leading, leadingInset)
-                .padding([.trailing, .bottom], BrowserChrome.edgeInset)
+                .padding(.leading, compactPage ? 0 : leadingInset)
+                .padding([.trailing, .bottom], compactPage ? 0 : BrowserChrome.edgeInset)
             }
         }
     }
@@ -373,43 +425,100 @@ struct BrowserWindow: View {
             }
     }
 
+    private let compactDragBandHeight: CGFloat = 3
+
+    private var windowChromeHeight: CGFloat {
+        if showsCompactTabs { return BrowserChrome.navigationBarHeight + 2 * compactDragBandHeight }
+        return tabsHidden ? BrowserChrome.navigationBarHeight : BrowserChrome.titlebarHeight(for: tabLayout)
+    }
+
+    private static func handleBrowserShortcut(_ event: NSEvent, browser: BrowserModel) -> Bool {
+        let modifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+        guard event.modifierFlags.intersection(modifiers) == .command,
+              let eventWindow = event.window ?? NSApp.keyWindow else { return false }
+
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "w":
+            guard eventWindow === browser.window || eventWindow === browser.activeTab?.webView?.window else {
+                return false
+            }
+            if !event.isARepeat { browser.closeActiveTab() }
+            return true
+        case "z":
+            guard eventWindow === browser.window, eventWindow.attachedSheet == nil,
+                  NSApp.modalWindow == nil, browser.canReopenClosedTab,
+                  eventWindow.firstResponder?.undoManager?.canUndo != true,
+                  eventWindow.undoManager?.canUndo != true else { return false }
+            if !event.isARepeat { browser.reopenClosedTab() }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var compactWindowDragBand: some View {
+        BrowserWindowDragArea(sharedRestoreFrame: $compactRestoreFrame)
+            .frame(maxWidth: .infinity)
+            .frame(height: compactDragBandHeight
+                   + (BrowserChrome.navigationBarHeight - BrowserChrome.compactBandHeight) / 2)
+    }
+
     private var navigationBar: some View {
         let tab = browser.activeTab
         let isLoading = tab?.isLoading == true
 
-        return HStack(spacing: 6) {
-            HStack(spacing: 0) {
-                Button { browser.goBack() } label: {
-                    Image(systemName: "chevron.left")
+        return HStack(spacing: tabLayout == .compact ? 3 : 6) {
+            if tabLayout == .compact {
+                if let tab, tab.canNavigateBack || tab.canGoForward {
+                    HStack(spacing: 0) {
+                        if tab.canNavigateBack {
+                            compactHistoryButton("chevron.left", help: "Back (⌘[)",
+                                                 history: Array(tab.backList.reversed())) { browser.goBack() }
+                        }
+                        if tab.canGoForward {
+                            compactHistoryButton("chevron.right", help: "Forward (⌘])",
+                                                 history: tab.forwardList) { browser.goForward() }
+                        }
+                    }
+                    .padding(3)
+                    .glassEffect(.regular, in: Capsule())
+                    .overlay { Capsule().strokeBorder(.primary.opacity(0.10), lineWidth: 0.5).allowsHitTesting(false) }
+                    .tint(nil)
                 }
-                .disabled(!(tab?.canNavigateBack ?? false))
-                .help("Back (⌘[)")
-                .contextMenu {
-                    historyMenu(for: Array((tab?.backList ?? []).reversed()))
-                }
+            } else {
+                HStack(spacing: 0) {
+                    Button { browser.goBack() } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .disabled(!(tab?.canNavigateBack ?? false))
+                    .help("Back (⌘[)")
+                    .contextMenu {
+                        historyMenu(for: Array((tab?.backList ?? []).reversed()))
+                    }
 
-                Button { browser.goForward() } label: {
-                    Image(systemName: "chevron.right")
-                }
-                .disabled(!(tab?.canGoForward ?? false))
-                .help("Forward (⌘])")
-                .contextMenu {
-                    historyMenu(for: tab?.forwardList ?? [])
-                }
+                    Button { browser.goForward() } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .disabled(!(tab?.canGoForward ?? false))
+                    .help("Forward (⌘])")
+                    .contextMenu {
+                        historyMenu(for: tab?.forwardList ?? [])
+                    }
 
-                Button {
-                    if isLoading { browser.stopLoading() } else { browser.reload() }
-                } label: {
-                    Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
-                        .contentTransition(.symbolEffect(.replace))
+                    Button {
+                        if isLoading { browser.stopLoading() } else { browser.reload() }
+                    } label: {
+                        Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .disabled(tab?.isNewTab ?? true)
+                    .help(isLoading ? "Stop Loading" : "Reload (⌘R)")
                 }
-                .disabled(tab?.isNewTab ?? true)
-                .help(isLoading ? "Stop Loading" : "Reload (⌘R)")
+                .buttonStyle(ChromeIconButtonStyle(size: 30))
+                .padding(2)
+                .background(Color.primary.opacity(0.035),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            .buttonStyle(ChromeIconButtonStyle(size: 30))
-            .padding(2)
-            .background(Color.primary.opacity(0.035),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             if browser.isPrivate {
                 privateLabel
@@ -417,31 +526,18 @@ struct BrowserWindow: View {
                 ProfileMenu(profiles: profiles, current: profile)
             }
 
-            HStack(spacing: 7) {
-                Image(systemName: browser.activeTab?.isSecure == true ? "lock.fill" : "magnifyingglass")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 14)
-                AddressField(text: $address, isFocused: $addressIsFocused, completionStart: completionStart,
-                             focusRequest: browser.addressFocusRequest, blurRequest: addressBlurRequest,
-                             edit: editAddress, perform: performAddressCommand)
-                zoomButton
-                compatibilityButton
-                chromeWebStoreButton
-                passwordButton
-                trackerBlockingButton
-                bookmarkButton
+            if showsCompactTabs {
+                TabStrip(browser: browser, layout: .compact, isFullScreen: isFullScreen,
+                         hoverCardTabID: $hoverCardTabID,
+                         compactAddressBar: isEditingCompactAddress ? AnyView(addressBar(compact: true)) : nil)
+                    .layoutPriority(1)
+                HStack(spacing: 2) {
+                    addressActions
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            } else {
+                addressBar(compact: false)
             }
-            .padding(.leading, 11)
-            .padding(.trailing, 4)
-            .frame(height: 34)
-            .background(Color.primary.opacity(0.065),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(addressIsFocused ? accent.opacity(0.7) : Color.clear, lineWidth: 1)
-            }
-            .anchorPreference(key: AddressBarFrameKey.self, value: .bounds) { $0 }
 
             if let extensions = browser.extensions, !extensions.installed.isEmpty {
                 ExtensionToolbar(store: extensions, browser: browser)
@@ -452,9 +548,72 @@ struct BrowserWindow: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
-        .padding(.trailing, BrowserChrome.edgeInset)
+        .padding(.trailing, tabLayout == .compact ? 5 : BrowserChrome.edgeInset)
         .frame(height: BrowserChrome.navigationBarHeight)
         .animation(.snappy(duration: 0.2), value: browser.downloads.items.isEmpty)
+    }
+
+    private func compactHistoryButton(_ symbol: String, help: String, history: [WKBackForwardListItem],
+                                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+        }
+        .buttonStyle(CompactHistoryButtonStyle())
+        .help(help)
+        .accessibilityLabel(symbol == "chevron.left" ? "Back" : "Forward")
+        .contextMenu { historyMenu(for: history) }
+    }
+
+    private struct CompactHistoryButtonStyle: ButtonStyle {
+        @State private var isHovered = false
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .foregroundStyle(.primary)
+                .frame(width: 32, height: 30)
+                .background(.primary.opacity(configuration.isPressed ? 0.13 : isHovered ? 0.07 : 0),
+                            in: Capsule())
+                .contentShape(Capsule())
+                .onHover { isHovered = $0 }
+        }
+    }
+
+    private func addressBar(compact: Bool) -> some View {
+        HStack(spacing: 7) {
+            if !compact {
+                Image(systemName: browser.activeTab?.isSecure == true ? "lock.fill" : "magnifyingglass")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+            }
+            AddressField(text: $address, isFocused: $addressIsFocused, completionStart: completionStart,
+                         focusRequest: browser.addressFocusRequest, blurRequest: addressBlurRequest,
+                         edit: editAddress, perform: performAddressCommand, focusOnMount: compact)
+            if !compact { addressActions }
+        }
+        .padding(.leading, compact ? 0 : 11)
+        .padding(.trailing, 4)
+        .frame(height: compact ? BrowserChrome.compactTabHeight - 8 : 34)
+        .background(Color.primary.opacity(compact ? 0 : 0.065),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(!compact && addressIsFocused ? accent.opacity(0.7) : Color.clear, lineWidth: 1)
+        }
+        .anchorPreference(key: AddressBarFrameKey.self, value: .bounds) { $0 }
+    }
+
+    @ViewBuilder
+    private var addressActions: some View {
+        if tabLayout != .compact { zoomButton }
+        compatibilityButton
+        chromeWebStoreButton
+        passwordButton
+        if tabLayout != .compact {
+            trackerBlockingButton
+            bookmarkButton
+        }
     }
 
     /// Shows that the page's site is told it's in another browser, and changes or resets that.

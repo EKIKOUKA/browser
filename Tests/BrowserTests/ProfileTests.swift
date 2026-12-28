@@ -11,7 +11,10 @@ private final class ProfileFixture {
     var passwordStorages: [String: InMemoryPasswordStorage] = [:]
     var removedDataStores: [UUID?] = []
 
-    init(name: String) {
+    private let dataStore: WKWebsiteDataStore
+
+    init(name: String, dataStore: WKWebsiteDataStore = .nonPersistent()) {
+        self.dataStore = dataStore
         let suiteName = "dev.athas.browser.tests.profiles.\(name)"
         defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
@@ -27,7 +30,7 @@ private final class ProfileFixture {
                             passwordStorages[key] = created
                             return created
                         },
-                        makeDataStore: { _ in .nonPersistent() },
+                        makeDataStore: { [dataStore] _ in dataStore },
                         ruleListStore: nil,
                         removeDataStore: { [unowned self] storage in removedDataStores.append(storage.dataStoreIdentifier) })
     }
@@ -39,6 +42,23 @@ private final class ProfileFixture {
 
 @MainActor
 final class ProfileTests: XCTestCase {
+    private func makePersistentFixtureDataStore() -> WKWebsiteDataStore {
+        let identifier = UUID()
+        addTeardownBlock {
+            // WebKit can release the test windows' data store after teardown begins.
+            for _ in 0..<20 {
+                do {
+                    try await WKWebsiteDataStore.remove(forIdentifier: identifier)
+                    return
+                } catch {
+                    try await Task.sleep(for: .milliseconds(150))
+                }
+            }
+            try await WKWebsiteDataStore.remove(forIdentifier: identifier)
+        }
+        return WKWebsiteDataStore(forIdentifier: identifier)
+    }
+
     func testExistingDataMovesIntoAPersonalProfileWithoutChanging() throws {
         let fixture = ProfileFixture(name: "migration")
         let bookmark = Bookmark(title: "Swift", url: URL(string: "https://swift.org")!)
@@ -125,7 +145,7 @@ final class ProfileTests: XCTestCase {
     }
 
     func testDeletingAProfileRemovesEverythingItKept() async throws {
-        let fixture = ProfileFixture(name: "deletion")
+        let fixture = ProfileFixture(name: "deletion", dataStore: makePersistentFixtureDataStore())
         let profiles = fixture.makeStore()
         let personal = profiles.defaultProfile
         let work = profiles.makeProfile()
@@ -143,7 +163,7 @@ final class ProfileTests: XCTestCase {
         profiles.data(for: personal.id).bookmarks.add(title: "Personal", url: URL(string: "https://personal.example")!)
 
         let window = BrowserModel(profile: data, downloads: DownloadManager())
-        window.restoreSession(WindowSession(tabs: [TabSession(url: URL(string: "https://work.example")!, title: "Work",
+        window.restoreSession(WindowSession(tabs: [TabSession(url: URL(string: "data:text/html,Work")!, title: "Work",
                                                               interactionState: nil)], selectedIndex: 0))
         _ = fixture.session.attach(window)
         fixture.session.detach(window)
@@ -190,22 +210,26 @@ final class ProfileTests: XCTestCase {
     }
 
     func testWindowsReopenInTheirProfiles() {
-        let fixture = ProfileFixture(name: "session")
+        let fixture = ProfileFixture(name: "session", dataStore: makePersistentFixtureDataStore())
         let file = StoreFile(url: fixture.directory.appending(path: "Session.plist"))
         let session = SessionStore(file: file)
         let profiles = ProfileStore(session: session, services: fixture.services)
         let personal = profiles.defaultProfile
         let work = profiles.makeProfile()
         profiles.save(work)
+        var openWindows: [BrowserModel] = []
         for (profile, title) in [(work, "Work"), (personal, "Personal")] {
             let browser = BrowserModel(profile: profiles.data(for: profile.id), downloads: DownloadManager())
             browser.restoreSession(WindowSession(tabs: [TabSession(url: URL(string: "data:text/html,\(title)")!,
                                                                    title: title, interactionState: nil)],
                                                  selectedIndex: 0))
             _ = session.attach(browser)
+            openWindows.append(browser)
         }
-        XCTAssertEqual(session.snapshot.windows.map(\.profileID), [work.id, personal.id])
-        session.saveBeforeQuitting()
+        withExtendedLifetime(openWindows) {
+            XCTAssertEqual(session.snapshot.windows.map(\.profileID), [work.id, personal.id])
+            session.saveBeforeQuitting()
+        }
 
         // On launch the first window opens in the first saved window's profile, and asks for the rest.
         let relaunched = SessionStore(file: file)

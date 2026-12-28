@@ -1,10 +1,10 @@
-#if DEBUG
+#if DEBUG || !APP_STORE
 import AppKit
 import WebKit
 
-/// WebKit only enables the Web Inspector through Safari's Develop menu, so these hooks use private API.
+/// WebKit exposes inspectability publicly, but these hooks for its local Inspector use private API.
 /// Every selector is checked first, so the Inspector just stays unavailable if WebKit changes.
-/// App Store review rejects private API, so only debug builds include it.
+/// Release builds for the Mac App Store exclude these hooks.
 @MainActor
 enum WebInspector {
     /// Adds Inspect Element to the page's context menu.

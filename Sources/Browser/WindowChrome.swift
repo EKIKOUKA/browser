@@ -6,6 +6,11 @@ enum BrowserChrome {
     static let tabRowHeight: CGFloat = 40
     static let tabHeight: CGFloat = 30
     static let navigationBarHeight: CGFloat = 46
+    static let compactBandHeight: CGFloat = 36
+    static let compactTabHeight: CGFloat = 30
+    static let compactTabInset: CGFloat = 5
+    static let compactIconSlot: CGFloat = 20
+    static let compactIconSpacing: CGFloat = 2
     static let sidebarWidth: CGFloat = 236
     static let sidebarTabHeight: CGFloat = 32
     /// Inset shared by the navigation bar and the page, so their edges line up.
@@ -16,7 +21,7 @@ enum BrowserChrome {
 
     /// Height of the top row the window controls are centered in for a tab layout.
     static func titlebarHeight(for layout: TabLayout) -> CGFloat {
-        layout == .vertical ? navigationBarHeight : tabRowHeight
+        layout == .horizontal ? tabRowHeight : navigationBarHeight
     }
 
     /// Matches the vertical inset so the window controls sit equally far from the top and left edges.
@@ -30,6 +35,7 @@ enum BrowserChrome {
 }
 
 enum TabLayout: String, CaseIterable, Identifiable {
+    case compact
     case horizontal
     case vertical
 
@@ -41,10 +47,13 @@ enum TabLayout: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .horizontal: "Horizontal"
-        case .vertical: "Vertical"
+            case .compact: "Compact"
+            case .horizontal: "Horizontal"
+            case .vertical: "Vertical"
         }
     }
+
+    var menuTitle: String { "Use \(title) Tabs" }
 
     var toggled: TabLayout { self == .vertical ? .horizontal : .vertical }
 }
@@ -55,6 +64,7 @@ struct WindowChromeConfigurator: NSViewRepresentable {
     let titlebarHeight: CGFloat
     @Binding var isFullScreen: Bool
     var onWindowChange: (NSWindow?) -> Void = { _ in }
+    var handleKeyDown: ((NSEvent) -> Bool)?
     var onClose: () -> Void = {}
 
     func makeNSView(context: Context) -> WindowChromeView {
@@ -67,6 +77,7 @@ struct WindowChromeConfigurator: NSViewRepresentable {
         view.onFullScreenChange = { isFullScreen = $0 }
         view.onWindowChange = onWindowChange
         view.onClose = onClose
+        view.handleKeyDown = handleKeyDown
         view.titlebarHeight = titlebarHeight
     }
 }
@@ -75,6 +86,8 @@ final class WindowChromeView: NSView {
     var onFullScreenChange: ((Bool) -> Void)?
     var onWindowChange: ((NSWindow?) -> Void)?
     var onClose: (() -> Void)?
+    var handleKeyDown: ((NSEvent) -> Bool)?
+    private var keyMonitor: Any?
     var titlebarHeight = BrowserChrome.tabRowHeight {
         didSet {
             if titlebarHeight != oldValue { layoutWindowButtons() }
@@ -86,8 +99,17 @@ final class WindowChromeView: NSView {
         super.viewDidMoveToWindow()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
         onWindowChange?(window)
         guard let window else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let handled = MainActor.assumeIsolated { self?.handleKeyDown?(event) == true }
+            return handled ? nil : event
+        }
+        window.isMovableByWindowBackground = false
+        // Only explicit drag surfaces may start a window drag.
+        window.isMovable = false
 
         let names: [Notification.Name] = [
             NSWindow.didResizeNotification,
@@ -127,7 +149,7 @@ final class WindowChromeView: NSView {
         let height = titlebarHeight
         let containerFrame = NSRect(x: titlebarContainer.frame.minX,
                                     y: window.frame.height - height,
-                                    width: titlebarContainer.frame.width,
+                                    width: BrowserChrome.windowButtonsTrailing(titlebarHeight: height) + 4,
                                     height: height)
         if titlebarContainer.frame != containerFrame {
             titlebarContainer.frame = containerFrame
@@ -161,6 +183,74 @@ extension View {
             environment(\.colorScheme, .dark)
         } else {
             self
+        }
+    }
+}
+
+/// An explicit drag target for empty toolbar space.
+struct BrowserWindowDragArea: View {
+    var sharedRestoreFrame: Binding<NSRect?>? = nil
+    @State private var localRestoreFrame: NSRect?
+
+    var body: some View {
+        DragSurface(restoreFrame: sharedRestoreFrame ?? $localRestoreFrame)
+            .accessibilityHidden(true)
+    }
+
+    private struct DragSurface: NSViewRepresentable {
+        let restoreFrame: Binding<NSRect?>
+
+        func makeNSView(context: Context) -> DragView { DragView() }
+        func updateNSView(_ view: DragView, context: Context) {
+            view.restoreFrame = restoreFrame
+        }
+    }
+
+    private final class DragView: NSView {
+        var restoreFrame: Binding<NSRect?>?
+        private var pendingDrag: NSEvent?
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func mouseDown(with event: NSEvent) {
+            pendingDrag = nil
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            if event.clickCount == 2, let visibleFrame = window.screen?.visibleFrame {
+                if window.frame == visibleFrame, let frame = restoreFrame?.wrappedValue {
+                    restoreFrame?.wrappedValue = nil
+                    window.setFrame(frame, display: true, animate: true)
+                } else if window.frame != visibleFrame {
+                    restoreFrame?.wrappedValue = window.frame
+                    window.setFrame(visibleFrame, display: true, animate: true)
+                }
+            } else if event.clickCount == 1 {
+                if window.frame == window.screen?.visibleFrame, restoreFrame?.wrappedValue != nil {
+                    // Restore a filled window only when the click turns into a drag.
+                    pendingDrag = event
+                } else {
+                    window.performDrag(with: event)
+                }
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, let mouseDown = pendingDrag else { return }
+            pendingDrag = nil
+
+            if window.frame == window.screen?.visibleFrame, var restored = restoreFrame?.wrappedValue {
+                let current = window.frame
+                let start = window.convertPoint(toScreen: mouseDown.locationInWindow)
+                let fraction = min(1, max(0, (start.x - current.minX) / current.width))
+                restored.origin = NSPoint(x: start.x - restored.width * fraction,
+                                          y: current.maxY - restored.height)
+                restoreFrame?.wrappedValue = nil
+                window.setFrame(restored, display: true)
+            }
+
+            window.performDrag(with: mouseDown)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            pendingDrag = nil
         }
     }
 }

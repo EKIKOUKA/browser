@@ -11,7 +11,7 @@ A native macOS browser built with SwiftUI and WebKit, with an iPhone and iPad co
 
 ## Requirements
 
-- macOS 15.4 or later; iOS and iPadOS 18.4 or later
+- macOS 26.0 or later; iOS and iPadOS 18.4 or later
 - Xcode 26 or later
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 

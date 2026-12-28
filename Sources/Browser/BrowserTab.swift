@@ -58,7 +58,6 @@ final class BrowserTab: Identifiable {
 
     @ObservationIgnored private let pageDelegate = PageDelegate()
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
-    @ObservationIgnored private var thumbnailTask: Task<Void, Never>?
     @ObservationIgnored private var faviconTask: Task<Void, Never>?
     /// The history and scroll position a suspended tab brings back when it's restored.
     @ObservationIgnored private var suspendedState: Any?
@@ -133,7 +132,6 @@ final class BrowserTab: Identifiable {
             tab.isLoading = webView.isLoading
             tab.browser?.extensions?.tabDidChange(tab, .loading)
             if didFinish {
-                tab.scheduleThumbnail()
                 tab.updateFavicon()
             }
         }
@@ -141,20 +139,44 @@ final class BrowserTab: Identifiable {
         observe(webView, \.canGoBack, options) { $0.canGoBack = $1.canGoBack }
         observe(webView, \.canGoForward, options) { $0.canGoForward = $1.canGoForward }
         observe(webView, \.hasOnlySecureContent, options) { $0.hasOnlySecureContent = $1.hasOnlySecureContent }
+        observe(webView, \.fullscreenState, []) { tab, webView in
+            guard webView.fullscreenState == .notInFullscreen else { return }
+            DispatchQueue.main.async { [weak tab, weak webView] in
+                guard let tab, let webView, tab.webView === webView,
+                      webView.fullscreenState == .notInFullscreen,
+                      webView.superview !== tab.contentView else { return }
+                // WebKit temporarily moves the page into a separate window for fullscreen.
+                // Reattach the existing page if the fullscreen transition left it detached.
+                tab.contentView.subviews.forEach { $0.removeFromSuperview() }
+                webView.frame = tab.contentView.bounds
+                webView.autoresizingMask = [.width, .height]
+                tab.contentView.addSubview(webView)
+            }
+        }
     }
 
     /// Releases the web view, and with it the page's memory, keeping what the tab strip shows and the state to restore.
     func suspend() {
         guard let webView, !isNewTab else { return }
-        stopWaitingForSelection()
         suspendedState = webView.interactionState
-        observations.forEach { $0.invalidate() }
-        observations = []
-        thumbnailTask?.cancel()
+        releasePage()
+    }
+
+    /// Stops the page even if WebKit or a pending async operation still retains the web view.
+    func releasePage() {
+        stopWaitingForSelection()
         faviconTask?.cancel()
-        webView.stopLoading()
+        findTask?.cancel()
+        guard let webView else { return }
+
+        observations.forEach { $0.invalidate() }
+        observations.removeAll()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        webView.closeAllMediaPresentations(completionHandler: nil)
+        webView.stopLoading()
+        webView.isInspectable = false
         webView.removeFromSuperview()
         self.webView = nil
         isLoading = false
@@ -164,7 +186,9 @@ final class BrowserTab: Identifiable {
     /// A pop-up gets a fresh configuration too, since its tie to the opener can't be restored.
     func restore() {
         guard isSuspended else { return }
-        let webView = BrowserWebView(frame: .zero, configuration: browser?.makeConfiguration() ?? Self.makeConfiguration())
+        let extensionConfiguration = url.flatMap { browser?.extensions?.pageConfiguration(for: $0) }
+        let configuration = extensionConfiguration ?? browser?.makeConfiguration() ?? Self.makeConfiguration()
+        let webView = BrowserWebView(frame: .zero, configuration: configuration)
         install(webView, isRestoring: true)
         webView.customUserAgent = browser?.compatibility.userAgent(for: url)
         if let suspendedState {
@@ -180,7 +204,7 @@ final class BrowserTab: Identifiable {
     /// has no cheap way to ask; their history still restores.
     var canSuspend: Bool {
         guard let webView, !isNewTab, !isLoading, loadError == nil, selectionWaiters.isEmpty else { return false }
-        #if DEBUG
+        #if DEBUG || !APP_STORE
         if WebInspector.isOpen(for: webView) { return false }
         #endif
         return webView.cameraCaptureState == .none && webView.microphoneCaptureState == .none
@@ -233,9 +257,19 @@ final class BrowserTab: Identifiable {
             ?? "\(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).0"
         configuration.applicationNameForUserAgent = "Version/\(safariVersion) Safari/605.1.15"
         configuration.preferences.isElementFullscreenEnabled = true
+        #if !APP_STORE
+        // macOS WebKit exposes this preference only through its private Cocoa API.
+        let pictureInPictureSetter = NSSelectorFromString("_setAllowsPictureInPictureMediaPlayback:")
+        if configuration.preferences.responds(to: pictureInPictureSetter) {
+            configuration.preferences.setValue(true, forKey: "allowsPictureInPictureMediaPlayback")
+        }
+        #endif
         configuration.preferences.isTextInteractionEnabled = true
+        if UserDefaults.standard.bool(forKey: PlaybackPreferences.blocksVideoAutoplayKey) {
+            configuration.mediaTypesRequiringUserActionForPlayback = .video
+        }
         WebAuthnShim.install(in: configuration.userContentController, isEntitled: Passkeys.shared.isEntitled)
-        #if DEBUG
+        #if DEBUG || !APP_STORE
         WebInspector.enableDeveloperExtras(in: configuration)
         #endif
         return configuration
@@ -464,20 +498,11 @@ final class BrowserTab: Identifiable {
               webView.bounds.width > 0, webView.bounds.height > 0 else { return }
         let configuration = WKSnapshotConfiguration()
         configuration.rect = webView.bounds
-        configuration.snapshotWidth = 520
+        configuration.snapshotWidth = TabHoverCard.width as NSNumber
         configuration.afterScreenUpdates = afterScreenUpdates
-        webView.takeSnapshot(with: configuration) { [weak self] image, _ in
-            guard let image else { return }
-            self?.thumbnail = Image(nsImage: image)
-        }
-    }
-
-    private func scheduleThumbnail() {
-        thumbnailTask?.cancel()
-        thumbnailTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            self?.captureThumbnail()
+        webView.takeSnapshot(with: configuration) { [weak self, weak webView] image, _ in
+            guard let self, let webView, self.webView === webView, let image else { return }
+            self.thumbnail = Image(nsImage: image)
         }
     }
 
@@ -543,4 +568,9 @@ final class PageHostView: NSView {
         content.autoresizingMask = [.width, .height]
         addSubview(content)
     }
+}
+
+enum PlaybackPreferences {
+    // Preserve the existing autoplay toggle when expanding it to all sites.
+    static let blocksVideoAutoplayKey = "blocksYouTubeAutoplay"
 }

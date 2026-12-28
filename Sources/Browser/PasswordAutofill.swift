@@ -79,8 +79,23 @@ enum PasswordAutofill {
         return true;
       };
       if (!announce()) {
-        const observer = new MutationObserver(() => { if (announce()) observer.disconnect(); });
-        observer.observe(document, { childList: true, subtree: true });
+        const selector = 'input[type=password]:enabled';
+        const containsPassword = (node) => node instanceof Element && node.isConnected &&
+          (node.matches(selector) || node.querySelector(selector) !== null);
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            const found = record.type === 'attributes'
+              ? record.target.isConnected && record.target.matches(selector)
+              : Array.prototype.some.call(record.addedNodes, containsPassword);
+            if (found) {
+              handler.postMessage({ type: 'fields' });
+              observer.disconnect();
+              return;
+            }
+          }
+        });
+        observer.observe(document, { childList: true, subtree: true, attributes: true,
+                                     attributeFilter: ['type', 'disabled'] });
       }
     })();
     """

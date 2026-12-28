@@ -84,8 +84,23 @@ final class ExternalURLRouter {
         openWindow?(id: BrowserApp.windowID, value: ProfileWindowRequest(profileID: profileID, urls: urls))
     }
 
+    /// A single external request can carry several web addresses for the same window.
+    private static func webLinks(in request: URL) -> [URL] {
+        guard request.scheme?.lowercased() == "athas", request.host()?.lowercased() == "open-tabs",
+              let components = URLComponents(url: request, resolvingAgainstBaseURL: false),
+              let items = components.queryItems else {
+            return canOpen(request) ? [request] : []
+        }
+        return items.compactMap { item in
+            guard item.name == "url", let value = item.value, let url = URL(string: value),
+                  let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+                  canOpen(url) else { return nil }
+            return url
+        }
+    }
+
     func open(_ urls: [URL]) {
-        let urls = urls.filter(Self.canOpen)
+        let urls = urls.flatMap { Self.webLinks(in: $0) }
         guard !urls.isEmpty else { return }
         let windows = NSApp.orderedWindows
         let frontToBack = { (browser: BrowserModel) in

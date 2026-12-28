@@ -31,6 +31,8 @@ struct BrowserApp: App {
         WindowGroup(id: Self.windowID, for: ProfileWindowRequest.self) { $request in
             BrowserWindow(profiles: profiles, downloads: downloads, session: session, request: request)
                 .frame(minWidth: 680, minHeight: 440)
+                // Keep Launch Services events in a window the tab router can reuse.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .windowStyle(.hiddenTitleBar)
         // The session store reopens the windows with their tabs, so the system doesn't reopen them too.
@@ -45,12 +47,14 @@ struct BrowserApp: App {
                 .frame(minWidth: 680, minHeight: 440)
         }
         .windowStyle(.hiddenTitleBar)
+        .handlesExternalEvents(matching: [])
         .restorationBehavior(.disabled)
 
         // One window per profile, which a second request brings to the front.
         WindowGroup("Bookmarks", id: Self.bookmarksWindowID, for: UUID.self) { $profileID in
             ManageBookmarksWindow(profiles: profiles, profileID: profileID ?? profiles.defaultProfileID)
         }
+        .handlesExternalEvents(matching: [])
         .restorationBehavior(.disabled)
         .defaultSize(width: 720, height: 520)
 
@@ -78,7 +82,7 @@ private struct BrowserCommands: Commands {
     @FocusedValue(\.browserModel) private var browser
     @Environment(\.openWindow) private var openWindow
     @AppStorage(BookmarksBarVisibility.storageKey) private var bookmarksBarVisibility = BookmarksBarVisibility.always
-    @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.horizontal
+    @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.compact
     @AppStorage(TabLayout.hiddenStorageKey) private var tabsHidden = false
 
     /// The focused window's profile, or the one that opened it if it's private, or else the default profile.
@@ -147,9 +151,14 @@ private struct BrowserCommands: Commands {
             Button("New Tab") { browser?.addTab() }
                 .keyboardShortcut("t", modifiers: .command)
             Button("Reopen Closed Tab") { browser?.reopenClosedTab() }
-                .keyboardShortcut("t", modifiers: [.command, .shift])
-            Button("Close Tab") { browser?.closeActiveTab() }
-                .keyboardShortcut("w", modifiers: .command)
+            Button(browser == nil ? "Close Window" : "Close Tab") {
+                if let browser {
+                    browser.closeActiveTab()
+                } else {
+                    NSApp.keyWindow?.performClose(nil)
+                }
+            }
+            .keyboardShortcut("w", modifiers: .command)
         }
         CommandGroup(replacing: .importExport) {
             Button("Import From Browser…") { browser?.isShowingImport = true }
@@ -243,7 +252,12 @@ private struct BrowserCommands: Commands {
             .disabled(pageTab?.url == nil)
         }
         CommandGroup(after: .sidebar) {
-            Button(tabLayout == .vertical ? "Use Horizontal Tabs" : "Use Vertical Tabs") {
+            Picker("Tab Layout", selection: $tabLayout) {
+                ForEach(TabLayout.allCases) { layout in
+                    Text(layout.title).tag(layout)
+                }
+            }
+            Button(tabLayout.toggled.menuTitle) {
                 tabLayout = tabLayout.toggled
                 tabsHidden = false
             }
@@ -323,7 +337,7 @@ private struct BrowserCommands: Commands {
                                   openAll: { browser?.openInNewTabs($0.map(\.url)) }, offersOpenAll: false)
             }
         }
-        #if DEBUG
+        #if DEBUG || !APP_STORE
         CommandMenu("Develop") {
             Button("Show Web Inspector") { browser?.showWebInspector() }
                 .keyboardShortcut("i", modifiers: [.command, .option])

@@ -247,7 +247,7 @@ final class WebExtensionControllerDelegate: NSObject, WKWebExtensionControllerDe
     func webExtensionController(_ controller: WKWebExtensionController,
                                 openOptionsPageFor extensionContext: WKWebExtensionContext,
                                 completionHandler: @escaping ((any Error)?) -> Void) {
-        store?.openOptions(for: extensionContext.uniqueIdentifier)
+        store?.openOptions(for: extensionContext)
         completionHandler(nil)
     }
 
@@ -314,28 +314,53 @@ final class WebExtensionControllerDelegate: NSObject, WKWebExtensionControllerDe
     #if DEBUG
     /// Logs what the popover's page gets from the extension APIs it most often waits on, to find one that hangs.
     private static func diagnose(_ webView: WKWebView, name: String?) {
-        let probe = """
-        const withTimeout = (label, promise) => Promise.race([
-            Promise.resolve().then(() => promise).then(v => label + ': ' + JSON.stringify(v)?.slice(0, 160),
-                                                       e => label + ' threw: ' + e),
-            new Promise(r => setTimeout(() => r(label + ': TIMED OUT'), 2500))]);
-        const api = globalThis.browser ?? globalThis.chrome;
-        return (await Promise.all([
-            withTimeout('tabs.query current', api.tabs.query({active: true, currentWindow: true}).then(t => t.map(x => x.url))),
-            withTimeout('windows.getCurrent', api.windows.getCurrent().then(w => w.id)),
-            withTimeout('windows.getLastFocused', api.windows.getLastFocused().then(w => w.id)),
-            withTimeout('storage.local', api.storage.local.get(null).then(v => Object.keys(v).length + ' keys')),
-            withTimeout('runtime.sendMessage', api.runtime.sendMessage({command: 'diagnose'})),
-            withTimeout('document', document.readyState + ', body text ' + (document.body?.innerText.length ?? 0)),
-        ])).join('\\n');
+        let documentProbe = """
+        JSON.stringify({
+            state: document.readyState,
+            textLength: document.body?.innerText.length ?? 0,
+            extensionAPI: !!(globalThis.browser ?? globalThis.chrome)?.runtime
+        })
         """
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
+        let apiProbe = """
+        const check = async (label, operation) => {
+            let timer;
+            try {
+                const result = await Promise.race([
+                    Promise.resolve().then(operation),
+                    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), 2500); }),
+                ]);
+                return label + ': ' + String(result);
+            } catch (error) {
+                return label + ': ' + String(error);
+            } finally {
+                clearTimeout(timer);
+            }
+        };
+        const api = globalThis.browser ?? globalThis.chrome;
+        if (!api?.runtime) return 'Extension API unavailable in this document';
+        return JSON.stringify(await Promise.all([
+            check('active tabs', async () => (await api.tabs.query({active: true, currentWindow: true})).length),
+            check('current window', async () => (await api.windows.getCurrent()).id),
+            check('storage keys', async () => Object.keys(await api.storage.local.get(null)).length),
+            ...(['gighmmpiobklfepjocnamgkkbiglidom', 'bgnkhhnnamicmpeenaelnjfhikgbkllg'].includes(api.runtime.id) ? [
+                check('background ping', async () => (await api.runtime.sendMessage({ athasDiagnostic: 'backgroundPing' })) === 'pong'),
+            ] : []),
+            ...(api.runtime.id === 'gighmmpiobklfepjocnamgkkbiglidom' ? [
+                check('AdBlock readiness', async () => typeof await api.runtime.sendMessage({ command: 'testing.getReadyState' })),
+            ] : []),
+        ]));
+        """
+        Task { @MainActor [weak webView] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let webView, webView.window?.isVisible == true else { return }
+            let label = name ?? "?"
             do {
-                let result = try await webView.callAsyncJavaScript(probe, contentWorld: .page)
-                WebExtensionStore.log.notice("Popup probe \(name ?? "?", privacy: .public):\n\(String(describing: result ?? "nil"), privacy: .public)")
+                let document = try await webView.evaluateJavaScript(documentProbe, in: nil, contentWorld: .page)
+                WebExtensionStore.log.notice("Popup document \(label, privacy: .public): \(String(describing: document ?? "nil"), privacy: .public)")
+                let result = try await webView.callAsyncJavaScript(apiProbe, contentWorld: .page)
+                WebExtensionStore.log.notice("Popup APIs \(label, privacy: .public): \(String(describing: result ?? "nil"), privacy: .public)")
             } catch {
-                WebExtensionStore.log.notice("Popup probe \(name ?? "?", privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                WebExtensionStore.log.notice("Popup diagnostics \(label, privacy: .public) unavailable: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -420,14 +445,7 @@ enum WebExtensionPrompts {
     }
 }
 
-/// A page's web view, which adds what extensions put in the page's context menu.
+/// Gives page navigation access to the owning tab without retaining it.
 final class BrowserWebView: WKWebView {
     weak var tab: BrowserTab?
-
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        super.willOpenMenu(menu, with: event)
-        guard let tab, let items = tab.browser?.extensions?.menuItems(for: tab), !items.isEmpty else { return }
-        menu.addItem(.separator())
-        items.forEach(menu.addItem)
-    }
 }

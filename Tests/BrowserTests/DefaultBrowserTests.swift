@@ -7,7 +7,7 @@ final class DefaultBrowserTests: XCTestCase {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         let urlTypes = try XCTUnwrap(info["CFBundleURLTypes"] as? [[String: Any]])
         let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
-        XCTAssertEqual(Set(schemes), ["http", "https"])
+        XCTAssertEqual(Set(schemes), ["http", "https", "athas"])
 
         let documentTypes = try XCTUnwrap(info["CFBundleDocumentTypes"] as? [[String: Any]])
         let contentTypes = documentTypes.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] }
@@ -45,6 +45,23 @@ final class DefaultBrowserTests: XCTestCase {
 
         browser.openInNewTabs([URL(string: "https://example.com")!])
         XCTAssertEqual(browser.tabs.count, 3)
+    }
+
+    func testBatchRequestOpensOnlyWebLinksInOneWindow() throws {
+        let router = ExternalURLRouter()
+        let browser = BrowserModel()
+        let first = "https://example.test/watch?v=one&list=two"
+        let second = "https://example.test/another"
+        var request = URLComponents()
+        request.scheme = "athas"
+        request.host = "open-tabs"
+        request.queryItems = [first, "file:///tmp/local.html", second, "javascript:alert(1)"]
+            .map { URLQueryItem(name: "url", value: $0) }
+
+        router.open([try XCTUnwrap(request.url)])
+        router.register(browser)
+
+        XCTAssertEqual(browser.tabs.map { $0.webView?.url?.absoluteString }, [first, second])
     }
 
     func testLinksWaitForANormalWindowToOpen() {

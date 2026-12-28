@@ -1,18 +1,32 @@
 import Foundation
 
-/// Fills the gaps between the Chrome extension APIs that extensions from the Chrome Web Store expect and the ones
-/// WebKit has. An extension that touches a missing API while it starts, like 1Password with `chrome.notifications`,
-/// stops with an error, so every page and background script of an installed extension first loads a small script
-/// that adds harmless stand-ins for the missing APIs.
+/// Adapts the Chrome APIs used by extensions with a known WebKit compatibility issue.
 enum ExtensionCompatibility: Sendable {
     static let scriptName = "__browser_compat.js"
     static let backgroundWrapperName = "__browser_background.js"
 
-    /// Stand-ins for APIs WebKit lacks, added only where an API is missing, so WebKit's own always win.
     static let script = #"""
     (() => {
       const namespaces = [globalThis.chrome, globalThis.browser].filter(Boolean);
       if (!namespaces.length) return;
+      const isAdBlock = namespaces.some((namespace) => namespace.runtime?.id === "gighmmpiobklfepjocnamgkkbiglidom");
+      const isAdGuard = namespaces.some((namespace) => namespace.runtime?.id === "bgnkhhnnamicmpeenaelnjfhikgbkllg");
+      if (!isAdBlock && !isAdGuard) return;
+      // Several content-script groups may inject this file into the same extension world.
+      const installed = Symbol.for("dev.athas.browser.extensionCompatibility");
+      if (globalThis[installed]) return;
+      if (isAdGuard) {
+        const logError = console.error.bind(console);
+        console.error = (...args) => {
+          const startup = args.findIndex((arg) =>
+            typeof arg === "string" && arg.includes("TsWebExtension.innerStart") && arg.includes("failed"));
+          if (startup >= 0) {
+            const detail = args[startup + 1];
+            return logError("AdGuard startup: " + String(detail?.message ?? detail));
+          }
+          return logError(...args);
+        };
+      }
       const event = () => {
         const listeners = new Set();
         return {
@@ -28,36 +42,32 @@ enum ExtensionCompatibility: Sendable {
         return Promise.resolve(value);
       };
       const lastArgument = (args) => args.length && typeof args[args.length - 1] === "function" ? args[args.length - 1] : undefined;
-      const setting = () => ({
-        get: (details, callback) => answer({ value: false, levelOfControl: "controllable_by_this_extension" }, callback),
-        set: (details, callback) => answer(undefined, callback),
-        clear: (details, callback) => answer(undefined, callback),
-        onChange: event(),
-      });
-      const define = (name, value) => {
-        for (const namespace of namespaces) {
-          if (namespace[name] !== undefined) continue;
-          try { Object.defineProperty(namespace, name, { value, configurable: true, enumerable: true }); } catch {}
-        }
-      };
-      // Events WebKit doesn't send. Listening to one that's missing throws, which stops an extension starting.
-      const events = {
+      // Optional listeners used by the ad blockers during initialization. WebKit
+      // delivers its supported events directly, including all runtime messages.
+      const optionalEvents = {
         webNavigation: ["onCreatedNavigationTarget", "onTabReplaced", "onHistoryStateUpdated", "onReferenceFragmentUpdated"],
         tabs: ["onReplaced", "onHighlighted", "onAttached", "onDetached", "onZoomChange"],
         windows: ["onBoundsChanged"],
-        runtime: ["onSuspend", "onSuspendCanceled", "onRestartRequired", "onUpdateAvailable"],
-        storage: [],
+        runtime: isAdGuard ? ["onUpdateAvailable"] : [],
       };
       const constants = (values) => () => Object.freeze(Object.fromEntries(values.map((value) => [value.toUpperCase(), value])));
       // Parts of an area WebKit doesn't have: the storage an administrator's policy fills, and the constants Chrome
       // names its string values with.
       const areas = {
-        scripting: { ExecutionWorld: constants(["ISOLATED", "MAIN"]) },
-        runtime: {
-          OnInstalledReason: constants(["install", "update", "chrome_update", "shared_module_update"]),
-          ContextType: constants(["TAB", "POPUP", "BACKGROUND", "OFFSCREEN_DOCUMENT", "SIDE_PANEL", "DEVELOPER_TOOLS"]),
-          PlatformOs: constants(["mac", "win", "android", "cros", "linux", "openbsd", "fuchsia"]),
+        webRequest: {
+          ResourceType: constants(["main_frame", "sub_frame", "stylesheet", "script", "image", "font",
+                                   "object", "xmlhttprequest", "ping", "media", "websocket", "other"]),
         },
+        declarativeNetRequest: {
+          ResourceType: constants(["main_frame", "sub_frame", "stylesheet", "script", "image", "font",
+            "object", "xmlhttprequest", "ping", "csp_report", "media", "websocket", "webtransport",
+            "webbundle", "other"]),
+          DomainType: () => Object.freeze({ FIRST_PARTY: "firstParty", THIRD_PARTY: "thirdParty" }),
+          HeaderOperation: constants(["append", "set", "remove"]),
+          RuleActionType: () => Object.freeze({ BLOCK: "block", REDIRECT: "redirect", ALLOW: "allow",
+            UPGRADE_SCHEME: "upgradeScheme", MODIFY_HEADERS: "modifyHeaders", ALLOW_ALL_REQUESTS: "allowAllRequests" }),
+        },
+        scripting: { ExecutionWorld: constants(["ISOLATED", "MAIN"]) },
         tabs: { TabStatus: constants(["unloaded", "loading", "complete"]), TAB_ID_NONE: () => -1 },
         windows: {
           WindowType: constants(["normal", "popup", "panel", "app", "devtools"]),
@@ -77,70 +87,186 @@ enum ExtensionCompatibility: Sendable {
           }),
         },
       };
-      // WebKit's API objects ignore attempts to replace their areas, so the namespace itself is replaced with a
-      // proxy that answers the missing events and passes everything else through.
-      const areaProxies = new Map();
+      const setCompatibilityProperty = (target, key, value) => {
+        try { Object.defineProperty(target, key, { value, configurable: true, writable: true }); } catch {}
+      };
+      const patchWebRequestEvent = (event) => {
+        const addListener = event.addListener.bind(event);
+        setCompatibilityProperty(event, "addListener", (listener, filter, ...options) => {
+          if (!Array.isArray(filter?.urls)) return addListener(listener, filter, ...options);
+          const urls = filter.urls.filter((url) => typeof url !== "string" || !/^wss?:[/][/]/i.test(url));
+          if (filter.urls.length && !urls.length) return;
+          return addListener(listener, { ...filter, urls }, ...options);
+        });
+      };
+      const isUnsupportedAdGuardRule = (rule, error) => {
+        const resourceTypeError = /resourceTypes.*invalid/i.test(error);
+        const resourceTypes = rule?.condition?.resourceTypes;
+        const matchesOnly = (type) => resourceTypes?.length === 1 && resourceTypes[0] === type;
+        if (rule?.action?.type === "redirect") {
+          return /regexFilter.*not a supported regular expression/i.test(error) ||
+            (resourceTypeError && matchesOnly("object"));
+        }
+        // This specific rule suppresses third-party CSP reports. Ordinary
+        // blocking rules and other errors must still go through WebKit.
+        return rule?.id === 5 && rule.action?.type === "block" &&
+          rule.condition?.domainType === "thirdParty" && rule.condition?.urlFilter === "*" &&
+          resourceTypeError && matchesOnly("csp_report");
+      };
+
+      const adaptAdGuardEnabledRulesets = (updateRulesets, getEnabledRulesets) => {
+        return (update, ...args) => {
+          // Preserve WebKit's validation and callback contract. Only skip a
+          // request to enable rule sets that WebKit confirms are already on.
+          if (args.length || !update || !Array.isArray(update.enableRulesetIds) ||
+              !update.enableRulesetIds.length || !Array.isArray(update.disableRulesetIds) ||
+              update.disableRulesetIds.length ||
+              Object.keys(update).some(key => key !== "enableRulesetIds" && key !== "disableRulesetIds") ||
+              new Set(update.enableRulesetIds).size !== update.enableRulesetIds.length ||
+              update.enableRulesetIds.some(id => typeof id !== "string")) {
+            return updateRulesets(update, ...args);
+          }
+          return (async () => {
+            let enabled;
+            try { enabled = await getEnabledRulesets(); } catch {}
+            if (Array.isArray(enabled) && update.enableRulesetIds.every(id => enabled.includes(id))) {
+              globalThis.__athasAdGuardTrace?.("skipped unchanged static rule selection (" + update.enableRulesetIds.length + " enabled)");
+              return;
+            }
+            return updateRulesets(update);
+          })();
+        };
+      };
+
+      const adaptAdGuardSessionRules = (updateSessionRules) => {
+        const updateCompatibleRules = async (update) => {
+          const started = performance.now();
+          let addRules = update?.addRules;
+          let omitted = 0;
+          for (;;) {
+            const attemptStarted = performance.now();
+            try {
+              const result = await updateSessionRules({ ...update, addRules });
+              if (omitted) console.warn("AdGuard omitted unsupported rules: " + omitted);
+              const finished = performance.now();
+              globalThis.__athasAdGuardTrace?.("session rules applied in " + Math.round(finished - started) +
+                " ms; final WebKit call " + Math.round(finished - attemptStarted) + " ms; retries " + omitted);
+              return result;
+            } catch (error) {
+              const message = String(error);
+              const index = /rule at index ([0-9]+)/i.exec(message)?.[1];
+              const rule = index === undefined ? undefined : addRules?.[Number(index)];
+              if (omitted >= 24 || !isUnsupportedAdGuardRule(rule, message)) throw error;
+              addRules = addRules.filter((_, ruleIndex) => ruleIndex !== Number(index));
+              omitted += 1;
+            }
+          }
+        };
+        return (update, ...args) => args.length
+          ? updateSessionRules(update, ...args)
+          : updateCompatibleRules(update);
+      };
+
+      const patchedAreas = new WeakMap();
+      const patchedEvents = new WeakSet();
       const withEvents = (area, target) => {
-        const names = events[area] ?? [];
-        if ((!names.length && !areas[area]) || !target || typeof target !== "object") return target;
-        if (areaProxies.has(target)) return areaProxies.get(target);
+        const names = optionalEvents[area] ?? [];
+        const handlesPrivacyQuery = isAdGuard && area === "permissions";
+        const readsStaticRuleStatus = (isAdGuard || isAdBlock) && area === "declarativeNetRequest";
+        const handlesClosedFrames = isAdBlock && area === "webNavigation";
+        if ((!names.length && !areas[area] && !handlesPrivacyQuery && !readsStaticRuleStatus && !handlesClosedFrames)
+            || !target || typeof target !== "object") return target;
+        if (patchedAreas.has(target)) return patchedAreas.get(target);
+        patchedAreas.set(target, undefined);
         const stubs = Object.fromEntries(names.filter((name) => target[name] === undefined).map((name) => [name, event()]));
         for (const [name, make] of Object.entries(areas[area] ?? {})) {
           if (target[name] === undefined) stubs[name] = make();
         }
-        const proxy = !Object.keys(stubs).length ? target : new Proxy(target, {
-          get(object, property) {
-            const value = Reflect.get(object, property, object);
-            if (value === undefined && property in stubs) return stubs[property];
-            return typeof value === "function" ? value.bind(object) : value;
-          },
-          has: (object, property) => property in stubs || Reflect.has(object, property),
-        });
-        areaProxies.set(target, proxy);
-        return proxy;
+        // WebKit without static rule updates cannot disable individual rules in a ruleset.
+        if (isAdGuard && readsStaticRuleStatus && target.getDisabledRuleIds === undefined && target.updateStaticRules === undefined) {
+          stubs.getDisabledRuleIds = (_details, callback) => answer([], callback);
+        }
+        // AdBlock uses this for diagnostics and still lets WebKit enforce its actual quota.
+        if (isAdBlock && readsStaticRuleStatus && target.getAvailableStaticRuleCount === undefined) {
+          stubs.getAvailableStaticRuleCount = (callback) => answer(undefined, callback);
+        }
+        if (handlesClosedFrames && typeof target.getAllFrames === "function") {
+          const getAllFrames = target.getAllFrames.bind(target);
+          stubs.getAllFrames = (details, ...args) => {
+            if (args.length) return getAllFrames(details, ...args);
+            return (async () => {
+              try {
+                return await getAllFrames(details);
+              } catch (error) {
+                if (/Tab not found|Main frame not found/i.test(String(error))) return [];
+                throw error;
+              }
+            })();
+          };
+        }
+        if (isAdGuard && readsStaticRuleStatus && typeof target.updateEnabledRulesets === "function" &&
+            typeof target.getEnabledRulesets === "function") {
+          stubs.updateEnabledRulesets = adaptAdGuardEnabledRulesets(
+            target.updateEnabledRulesets.bind(target), target.getEnabledRulesets.bind(target));
+        }
+        if (isAdGuard && readsStaticRuleStatus && typeof target.updateSessionRules === "function") {
+          stubs.updateSessionRules = adaptAdGuardSessionRules(target.updateSessionRules.bind(target));
+        }
+        if (handlesPrivacyQuery && typeof target.contains === "function") {
+          const contains = target.contains.bind(target);
+          stubs.contains = (details, ...args) =>
+            Array.isArray(details?.permissions) && details.permissions.includes("privacy")
+              ? answer(false, lastArgument(args)) : contains(details, ...args);
+        }
+        // Capture native implementations before adding overrides.
+        for (const [name, value] of Object.entries(stubs)) setCompatibilityProperty(target, name, value);
+        const properties = new Map(Object.entries(stubs));
+        if (properties.size) {
+          const adapter = new Proxy(target, {
+            get(object, name) {
+              if (properties.has(name)) return properties.get(name);
+              const value = Reflect.get(object, name, object);
+              return typeof value === "function" ? value.bind(object) : value;
+            },
+            has(object, name) { return properties.has(name) || Reflect.has(object, name); },
+          });
+          patchedAreas.set(target, adapter);
+          return adapter;
+        }
+        if (area === "webRequest") {
+          for (const name of ["onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived",
+            "onAuthRequired", "onResponseStarted", "onBeforeRedirect", "onCompleted", "onErrorOccurred"]) {
+            const event = target[name];
+            if (!event || typeof event.addListener !== "function" || patchedEvents.has(event)) continue;
+            patchedEvents.add(event);
+            patchWebRequestEvent(event);
+          }
+        }
       };
-      for (const key of ["chrome", "browser"]) {
-        const namespace = globalThis[key];
-        if (!namespace || namespace.__browserCompat) continue;
-        const proxy = new Proxy(namespace, {
-          get(object, property) {
-            if (property === "__browserCompat") return true;
-            const value = Reflect.get(object, property, object);
-            return typeof value === "function" ? value.bind(object) : withEvents(property, value);
-          },
-        });
-        try { Object.defineProperty(globalThis, key, { value: proxy, configurable: true, writable: true }); } catch {}
+      // AdBlock uses idle only for deciding when to present its update page.
+      const unavailableIdle = Object.freeze({
+        onStateChanged: event(), queryState: (_seconds, callback) => answer("active", callback)
+      });
+      for (const namespace of namespaces) {
+        if (isAdBlock && namespace.idle === undefined) setCompatibilityProperty(namespace, "idle", unavailableIdle);
+        const adapters = new Map();
+        for (const area of new Set([...Object.keys(areas), ...Object.keys(optionalEvents), "permissions"])) {
+          const original = namespace[area];
+          const adapted = withEvents(area, original);
+          if (adapted) {
+            setCompatibilityProperty(namespace, area, adapted);
+            adapters.set(area, adapted);
+          }
+        }
+        if (isAdGuard && namespace === globalThis.chrome) {
+          // AdGuard uses chrome.* for its request rules and privacy checks.
+          // Keep browser.runtime and its native events available to WebKit.
+          setCompatibilityProperty(globalThis, "chrome", new Proxy(namespace, {
+            get(object, name) { return adapters.get(name) ?? Reflect.get(object, name, object); },
+          }));
+        }
       }
-      let notificationCount = 0;
-      define("notifications", {
-        create: (...args) => {
-          const id = typeof args[0] === "string" ? args[0] : `notification-${++notificationCount}`;
-          return answer(id, lastArgument(args));
-        },
-        update: (...args) => answer(false, lastArgument(args)),
-        clear: (...args) => answer(false, lastArgument(args)),
-        getAll: (...args) => answer({}, lastArgument(args)),
-        getPermissionLevel: (...args) => answer("denied", lastArgument(args)),
-        onClicked: event(), onClosed: event(), onButtonClicked: event(), onShowSettings: event(),
-        onPermissionLevelChanged: event(),
-        TemplateType: { BASIC: "basic", IMAGE: "image", LIST: "list", PROGRESS: "progress" },
-        PermissionLevel: { GRANTED: "granted", DENIED: "denied" },
-      });
-      define("privacy", {
-        network: { networkPredictionEnabled: setting(), webRTCIPHandlingPolicy: setting() },
-        services: {
-          autofillAddressEnabled: setting(), autofillCreditCardEnabled: setting(), autofillEnabled: setting(),
-          passwordSavingEnabled: setting(),
-        },
-        websites: { hyperlinkAuditingEnabled: setting(), thirdPartyCookiesAllowed: setting() },
-      });
-      define("idle", {
-        queryState: (...args) => answer("active", lastArgument(args)),
-        setDetectionInterval: () => {},
-        getAutoLockDelay: (...args) => answer(0, lastArgument(args)),
-        onStateChanged: event(),
-        IdleState: { ACTIVE: "active", IDLE: "idle", LOCKED: "locked" },
-      });
+      globalThis[installed] = true;
     })();
     """#
 
@@ -154,14 +280,43 @@ enum ExtensionCompatibility: Sendable {
 
     /// Adds the compatibility script to an unpacked extension: before its background script, and at the top of every
     /// page it has. Patching twice changes nothing.
-    static func patch(directory: URL, fileManager: FileManager = .default) throws {
+    static func patch(directory: URL, extensionID: String, fileManager: FileManager = .default) throws {
         let manifestURL = directory.appending(path: "manifest.json")
         guard let data = fileManager.contents(atPath: manifestURL.path),
               var manifest = try JSONSerialization.jsonObject(with: data, options: [.json5Allowed]) as? [String: Any]
         else { throw PatchError.missingManifest }
         let scriptURL = directory.appending(path: scriptName)
-        if fileManager.contents(atPath: scriptURL.path) != Data(script.utf8) {
-            try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        var source = script
+        #if DEBUG
+        source += #"""
+
+        (() => {
+          const runtime = globalThis.browser?.runtime;
+          if (runtime?.id === "bgnkhhnnamicmpeenaelnjfhikgbkllg") {
+            globalThis.__athasAdGuardTrace = phase =>
+              console.error("Athas AdGuard timing: " + phase + " at " + Math.round(performance.now()) + " ms");
+          }
+          if (typeof ServiceWorkerGlobalScope === "undefined" || !(self instanceof ServiceWorkerGlobalScope)) return;
+          if (!["gighmmpiobklfepjocnamgkkbiglidom", "bgnkhhnnamicmpeenaelnjfhikgbkllg"].includes(runtime?.id)) return;
+          if (runtime.id === "bgnkhhnnamicmpeenaelnjfhikgbkllg") {
+            globalThis.__athasAdGuardTrace("worker script entered");
+            self.addEventListener("initialized", () => globalThis.__athasAdGuardTrace("vendor initialization complete"), { once: true });
+            self.addEventListener("unhandledrejection", event => {
+              const cause = event.reason?.cause ?? event.reason;
+              console.error("AdGuard startup rejection: " + String(cause?.message ?? cause));
+            });
+          }
+          runtime.onMessage.addListener((message, sender, reply) => {
+            if (message?.athasDiagnostic === "backgroundPing" && sender.url?.startsWith(runtime.getURL(""))) {
+              reply("pong");
+            }
+          });
+        })();
+        """#
+        #endif
+        let scriptData = Data(source.utf8)
+        if fileManager.contents(atPath: scriptURL.path) != scriptData {
+            try scriptData.write(to: scriptURL, options: .atomic)
         }
 
         if var background = manifest["background"] as? [String: Any] {
@@ -175,6 +330,21 @@ enum ExtensionCompatibility: Sendable {
             }
             if let scripts = background["scripts"] as? [String], scripts.first != scriptName {
                 background["scripts"] = [scriptName] + scripts
+            }
+            // Remove the exact event-page configuration used by the compatibility
+            // experiment, restoring the vendor's service worker for existing installs.
+            let eventPageScripts = [
+                "gighmmpiobklfepjocnamgkkbiglidom": "abp-background.js",
+                "bgnkhhnnamicmpeenaelnjfhikgbkllg": "pages/background.js",
+            ]
+            if let entry = eventPageScripts[extensionID],
+               let wrapper = try? String(contentsOf: directory.appending(path: backgroundWrapperName), encoding: .utf8),
+               wrapper == "importScripts(\"/\(scriptName)\", \"/\(entry)\");\n" {
+                if background["scripts"] as? [String] == [scriptName, entry],
+                   background["preferred_environment"] as? String == "document" {
+                    background.removeValue(forKey: "scripts")
+                    background.removeValue(forKey: "preferred_environment")
+                }
             }
             manifest["background"] = background
             let output = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes])
@@ -203,7 +373,148 @@ enum ExtensionCompatibility: Sendable {
         for page in pages {
             try addScript(to: page)
         }
+        if extensionID == "bgnkhhnnamicmpeenaelnjfhikgbkllg",
+           (manifest["action"] as? [String: Any])?["default_popup"] as? String == "pages/popup.html" {
+            try deferAdGuardPopup(in: directory)
+            #if DEBUG
+            try traceAdGuardRuleStages(in: directory)
+            #endif
+        }
     }
+
+    #if DEBUG
+    private static func traceAdGuardRuleStages(in directory: URL) throws {
+        let wrapper = directory.appending(path: backgroundWrapperName)
+        let normal = "importScripts(\"/\(scriptName)\", \"/pages/background.js\");\n"
+        let path = "pages/__athas_adguard_rule_trace.js"
+        let instrumented = "importScripts(\"/\(scriptName)\", \"/\(path)\");\n"
+        guard let current = try? String(contentsOf: wrapper, encoding: .utf8),
+              current == normal || current == instrumented else { return }
+        guard ProcessInfo.processInfo.arguments.contains("--athas-trace-adguard-rules") else {
+            if current == instrumented { try normal.write(to: wrapper, atomically: true, encoding: .utf8) }
+            return
+        }
+        var source = try String(contentsOf: directory.appending(path: "pages/background.js"), encoding: .utf8)
+        let spans: [(String, String)] = [
+            ("engine_engine.start()", "engine startup"),
+            ("FiltersApi.updateFiltering(filtersIdsToDisable, filtersIdsToEnable)", "static filter selection"),
+            ("TsWebExtension.loadStaticRulesets(configuration.rulesetsPath, staticFilters, enabledRulesetsIds)", "read static rulesets"),
+            ("DynamicRulesApi.prepareDynamicFiltering(allowlistFilter, blockingPageTrustedFilter, userRulesFilter, customFilters, enabledStaticRulesets, this.webAccessibleResourcesPath)", "convert dynamic filters"),
+            ("DynamicRulesApi.applyDynamicFiltering(res.dynamicRules, enabledStaticRulesets, limitedDynamicCspRules.rules, cspRules.ruleset)", "dynamic rule preparation and application"),
+            ("index_mv3_engineApi.waitingForEngine;", "cosmetic engine"),
+        ]
+        for (expression, label) in spans {
+            let plain = "await " + expression.trimmingCharacters(in: CharacterSet(charactersIn: ";"))
+            source = source.replacingOccurrences(of: plain, with: """
+            await (async () => {
+                globalThis.__athasAdGuardTrace?.('begin \(label)');
+                try { return await \(expression.trimmingCharacters(in: CharacterSet(charactersIn: ";"))); }
+                finally { globalThis.__athasAdGuardTrace?.('end \(label)'); }
+            })()
+            """)
+        }
+        let begin = "const cspRules = await CspRulesManager.build(enabledStaticFilters,"
+        source = source.replacingOccurrences(of: begin, with: """
+        globalThis.__athasAdGuardTrace?.('begin rebuild CSP filters');
+        \(begin)
+        """).replacingOccurrences(of: "res.cspRules = { errors: cspRules.staticErrors };", with: """
+        globalThis.__athasAdGuardTrace?.('end rebuild CSP filters');
+        res.cspRules = { errors: cspRules.staticErrors };
+        """)
+        let update = "await browser_polyfill.declarativeNetRequest.updateDynamicRules({\n            removeRuleIds: existingRules.map((rule) => rule.id),"
+        source = source.replacingOccurrences(of: update, with: """
+        const athasCanonical = value => JSON.stringify(value, (_, child) =>
+            child && typeof child === 'object' && !Array.isArray(child)
+              ? Object.fromEntries(Object.keys(child).sort().map(key => [key, child[key]])) : child);
+        const athasOrdered = value => [...value].sort((left, right) => left.id - right.id);
+        const athasSame = athasCanonical(athasOrdered(existingRules)) === athasCanonical(athasOrdered(rules));
+        globalThis.__athasAdGuardTrace?.('dynamic update old=' + existingRules.length + ' new=' + rules.length + ' identical=' + athasSame);
+        \(update)
+        """)
+        try source.write(to: directory.appending(path: path), atomically: true, encoding: .utf8)
+        try instrumented.write(to: wrapper, atomically: true, encoding: .utf8)
+    }
+    #endif
+
+    /// AdGuard creates its message handlers asynchronously. Its popup assumes those
+    /// handlers can already answer and can leave the first open blank if they cannot.
+    private static func deferAdGuardPopup(in directory: URL) throws {
+        let page = directory.appending(path: "pages/popup.html")
+        var html = try String(contentsOf: page, encoding: .utf8)
+        let bootstrap = "__athas_adguard_popup.js"
+        let tag = "<script src=\"/\(bootstrap)\"></script>"
+        let vendorScripts = ["../pages/popup.js", "../runtime.js", "../vendors/react.js", "../vendors/mobx.js"]
+            .map { "<script src=\"\($0)\"></script>" }.joined()
+        if let range = html.range(of: vendorScripts), html.range(of: vendorScripts, options: [], range: range.upperBound..<html.endIndex) == nil {
+            html.replaceSubrange(range, with: tag)
+            try adGuardPopupBootstrap.write(to: directory.appending(path: bootstrap), atomically: true, encoding: .utf8)
+            try html.write(to: page, atomically: true, encoding: .utf8)
+        } else if html.contains(tag) {
+            let script = directory.appending(path: bootstrap)
+            if (try? String(contentsOf: script, encoding: .utf8)) != adGuardPopupBootstrap {
+                try adGuardPopupBootstrap.write(to: script, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
+    private static let adGuardPopupBootstrap = #"""
+    (() => {
+      const root = document.getElementById("root");
+      const runtime = globalThis.browser?.runtime;
+      if (!root || runtime?.id !== "bgnkhhnnamicmpeenaelnjfhikgbkllg") return;
+
+      const status = document.createElement("p");
+      status.setAttribute("role", "status");
+      status.textContent = "Starting AdGuard…";
+      root.append(status);
+      globalThis.__athasAdGuardTrace?.("popup requested");
+
+      const delay = (ms, value) => new Promise(resolve => setTimeout(resolve, ms, value));
+      const ready = async () => {
+        const message = { handlerName: "app", type: "getIsAppInitialized" };
+        const deadline = performance.now() + 60000;
+        while (performance.now() < deadline) {
+          try {
+            if (await Promise.race([runtime.sendMessage(message), delay(1500, false)]) === true) return true;
+          } catch {}
+          await delay(250);
+        }
+        return false;
+      };
+      const loadScript = (path) => new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = path;
+        script.onload = resolve;
+        script.onerror = reject;
+        document.body.append(script);
+      });
+
+      (async () => {
+        try {
+          if (!await ready()) throw new Error("AdGuard background is not ready");
+          globalThis.__athasAdGuardTrace?.("popup received background readiness");
+          if (globalThis.__athasAdGuardTrace) {
+            const observer = new MutationObserver(() => {
+              if (!root.querySelector("button.popup-header__button[title]")) return;
+              observer.disconnect();
+              globalThis.__athasAdGuardTrace("popup controls rendered");
+            });
+            observer.observe(root, { childList: true, subtree: true });
+          }
+          for (const script of ["../pages/popup.js", "../runtime.js", "../vendors/react.js", "../vendors/mobx.js"]) {
+            await loadScript(script);
+          }
+          status.remove();
+        } catch {
+          status.textContent = "AdGuard could not finish starting.";
+          const retry = document.createElement("button");
+          retry.textContent = "Retry";
+          retry.addEventListener("click", () => location.reload());
+          root.append(retry);
+        }
+      })();
+    })();
+    """#
 
     private static func addScript(to page: URL) throws {
         guard var html = try? String(contentsOf: page, encoding: .utf8) else { return }
@@ -229,7 +540,9 @@ enum ExtensionCompatibility: Sendable {
         guard process.terminationStatus == 0 else { throw CocoaError(.fileReadCorruptFile) }
     }
 
-    /// What extension pages and background scripts are told about the browser. Extensions from the Chrome Web
-    /// Store look for Chrome or Safari in it to choose their code paths, and stop when they find neither.
-    static let applicationNameForUserAgent = "Chrome/\(ChromeWebStore.compatibleChromeVersion) Safari/605.1.15"
+    /// Identify the WebKit host to extension code that selects its Safari adapter.
+    static var applicationNameForUserAgent: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "Version/\(version.majorVersion).\(version.minorVersion) Safari/605.1.15"
+    }
 }

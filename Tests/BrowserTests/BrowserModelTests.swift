@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Browser
 
@@ -14,6 +15,20 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(browser.tabs.count, 2)
         XCTAssertTrue(browser.activeTab?.isNewTab == true)
         XCTAssertNil(browser.activeTab?.url)
+    }
+
+    func testNewTabCanOpenBesideAnUnselectedTab() throws {
+        let browser = BrowserModel()
+        browser.addTab()
+        browser.addTab()
+        let originalIDs = browser.tabs.map(\.id)
+
+        browser.addTab(after: originalIDs[0])
+
+        let newTab = try XCTUnwrap(browser.activeTab)
+        XCTAssertEqual(browser.tabs.map(\.id), [originalIDs[0], newTab.id, originalIDs[1], originalIDs[2]])
+        XCTAssertTrue(newTab.isNewTab)
+        XCTAssertNil(newTab.url)
     }
 
     func testTabShortcutsWrapAndSelectByNumber() {
@@ -34,8 +49,22 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(browser.activeTabID, browser.tabs[2].id)
     }
 
+    func testClosingLastBlankTabClosesWindow() {
+        let browser = BrowserModel()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        browser.window = window
+        window.orderFront(nil)
+
+        browser.closeActiveTab()
+
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testReopenClosedBlankTab() {
         let browser = BrowserModel()
+        browser.addTab()
         let closedID = browser.activeTabID
         browser.closeActiveTab()
 

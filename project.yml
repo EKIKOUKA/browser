@@ -2,11 +2,11 @@ name: Browser
 options:
   bundleIdPrefix: dev.athas
   deploymentTarget:
-    macOS: "15.4"
+    macOS: "26.0"
 settings:
   base:
     SWIFT_VERSION: 6.0
-    MACOSX_DEPLOYMENT_TARGET: "15.4"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
     # The release workflow sets both from the version tag and the commit count.
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
@@ -62,6 +62,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: Web site URL
             CFBundleURLSchemes: [http, https]
+            CFBundleTypeRole: Viewer
+          - CFBundleURLName: Open tabs in Athas
+            CFBundleURLSchemes: [athas]
             CFBundleTypeRole: Viewer
         CFBundleDocumentTypes:
           - CFBundleTypeName: HTML document
@@ -156,3 +159,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.athas.browser.tests
         GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Browser:
+    build:
+      targets:
+        Browser: all
+    test:
+      targets:
+        - BrowserTests

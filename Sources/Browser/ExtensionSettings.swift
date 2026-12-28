@@ -137,7 +137,7 @@ private struct ExtensionRow: View {
                     }
                 }
                 Text(sourceDescription).font(.callout).foregroundStyle(.secondary)
-                if let error = store.loadErrors[record.id] {
+                if let error = store.loadErrors[record.id] ?? store.backgroundErrors[record.id] {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .foregroundStyle(.orange)

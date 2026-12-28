@@ -29,7 +29,14 @@ final class BrowserModel {
     /// The window as extensions see it.
     @ObservationIgnored let extensionWindow = WebExtensionWindow()
     /// The window showing these tabs, so links from other apps can open in the frontmost one.
-    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored weak var window: NSWindow? {
+        didSet {
+            if let pendingWindowFrame, window != nil {
+                restoreWindowFrame(pendingWindowFrame)
+            }
+        }
+    }
+    @ObservationIgnored private var pendingWindowFrame: NSRect?
 
     private(set) var tabs: [BrowserTab] = [] {
         didSet {
@@ -153,9 +160,13 @@ final class BrowserModel {
         return tab
     }
 
-    func addTab() {
+    func addTab(after tabID: UUID? = nil) {
         let tab = makeTab()
-        tabs.append(tab)
+        if let tabID, let index = tabs.firstIndex(where: { $0.id == tabID }) {
+            tabs.insert(tab, at: max(index + 1, pinnedCount))
+        } else {
+            tabs.append(tab)
+        }
         activeTabID = tab.id
         requestAddressFocus()
     }
@@ -191,9 +202,12 @@ final class BrowserModel {
     /// Pins a tab after the other pinned tabs, or unpins it to the start of the rest.
     func setPinned(_ isPinned: Bool, for id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }), tabs[index].isPinned != isPinned else { return }
-        let tab = tabs.remove(at: index)
+        // Publish the reorder once so WebKit sees a move of the existing tab.
+        var reordered = tabs
+        let tab = reordered.remove(at: index)
         tab.isPinned = isPinned
-        tabs.insert(tab, at: pinnedCount)
+        reordered.insert(tab, at: reordered.prefix(while: \.isPinned).count)
+        tabs = reordered
     }
 
     /// Whether Close Other Tabs would close anything. Pinned tabs stay open.
@@ -224,35 +238,57 @@ final class BrowserModel {
         }
     }
 
+    @discardableResult
+    func exitActivePageFullscreen() -> Bool {
+        guard let webView = activeTab?.webView, webView.fullscreenState != .notInFullscreen else { return false }
+        if webView.fullscreenState != .exitingFullscreen {
+            Task { @MainActor in
+                let exited = try? await webView.callAsyncJavaScript("""
+                    if (!document.fullscreenElement) return false;
+                    await document.exitFullscreen();
+                    return true;
+                    """, contentWorld: .defaultClient) as? Bool
+                if exited != true, webView.fullscreenState != .notInFullscreen,
+                   webView.fullscreenState != .exitingFullscreen {
+                    webView.closeAllMediaPresentations(completionHandler: nil)
+                }
+            }
+        }
+        return true
+    }
+
     func closeActiveTab() {
-        guard let activeTabID else { return }
+        guard !exitActivePageFullscreen(), let activeTabID else { return }
         closeTab(activeTabID)
     }
 
     func closeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if tabs.count == 1, let window {
+            window.performClose(nil)
+            return
+        }
         rememberClosedTab(tabs[index])
         tabs.remove(at: index)
-        if tabs.isEmpty {
-            addTab()
-        } else if activeTabID == id {
-            activeTabID = tabs[min(index, tabs.count - 1)].id
+        if activeTabID == id {
+            activeTabID = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
         }
     }
 
-    /// Remembers a closing tab so it can reopen, and dismisses the panels its page is waiting to show.
+    /// Saves the history before releasing the closed tab's page.
     private func rememberClosedTab(_ tab: BrowserTab) {
-        tab.stopWaitingForSelection()
         let isBlank = tab.isNewTab || tab.url == nil
         closedTabs.append(ClosedTab(url: isBlank ? nil : tab.url, title: tab.pageTitle,
                                     interactionState: isBlank ? nil : tab.interactionState, isPinned: tab.isPinned))
         if closedTabs.count > 10 { closedTabs.removeFirst() }
+        tab.releasePage()
     }
 
     func reopenClosedTab() {
         guard let closedTab = closedTabs.popLast() else { return }
         guard closedTab.url != nil else {
             addTab()
+            if closedTab.isPinned, let activeTabID { setPinned(true, for: activeTabID) }
             return
         }
         // Selecting the suspended tab restores its history, or loads its address.
@@ -301,8 +337,9 @@ final class BrowserModel {
     }
 
     func open(_ url: URL, inNewTab: Bool = false) {
-        if inNewTab || activeTab == nil {
-            let tab = makeTab()
+        let extensionConfiguration = extensions?.pageConfiguration(for: url)
+        if inNewTab || activeTab == nil || extensionConfiguration != nil {
+            let tab = makeTab(configuration: extensionConfiguration)
             tabs.append(tab)
             activeTabID = tab.id
         }
@@ -361,12 +398,33 @@ final class BrowserModel {
             let isBlank = tab.isNewTab || tab.url == nil
             return TabSession(url: isBlank ? nil : tab.url, title: tab.pageTitle,
                               interactionState: isBlank ? nil : tab.interactionState as? Data, isPinned: tab.isPinned)
-        }, selectedIndex: tabs.firstIndex { $0.id == activeTabID } ?? 0, profileID: profileID)
+        }, selectedIndex: tabs.firstIndex { $0.id == activeTabID } ?? 0, profileID: profileID,
+        frame: window.flatMap { $0.styleMask.contains(.fullScreen) ? nil : $0.frame } ?? pendingWindowFrame)
+    }
+
+    func restoreWindowFrame(_ frame: NSRect) {
+        guard frame.minX.isFinite, frame.minY.isFinite,
+              frame.width.isFinite, frame.height.isFinite, frame.width > 0, frame.height > 0 else { return }
+        guard let window else {
+            pendingWindowFrame = frame
+            return
+        }
+        pendingWindowFrame = nil
+        let midpoint = NSPoint(x: frame.midX, y: frame.midY)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(midpoint) })
+                ?? window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let width = min(visible.width, max(window.minSize.width, frame.width))
+        let height = min(visible.height, max(window.minSize.height, frame.height))
+        window.setFrame(NSRect(x: min(visible.maxX - width, max(visible.minX, frame.minX)),
+                               y: min(visible.maxY - height, max(visible.minY, frame.minY)),
+                               width: width, height: height), display: true)
     }
 
     /// Replaces the window's tabs with a saved window's. They start suspended, so only the selected tab loads.
     /// Pinned tabs come first, even from a file that saved them elsewhere.
     func restoreSession(_ session: WindowSession) {
+        if let frame = session.frame { restoreWindowFrame(frame) }
         guard !session.tabs.isEmpty else { return }
         tabs.forEach { $0.stopWaitingForSelection() }
         let restored = session.tabs.map { saved in
@@ -455,7 +513,7 @@ final class BrowserModel {
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
-    #if DEBUG
+    #if DEBUG || !APP_STORE
     func showWebInspector() {
         guard let tab = activeTab, !tab.isNewTab, let webView = tab.webView else { return }
         WebInspector.show(for: webView)

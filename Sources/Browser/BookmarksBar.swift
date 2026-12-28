@@ -15,35 +15,26 @@ struct BookmarksBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            if bookmarks.root.isEmpty {
-                Label("Bookmark pages with ⌘D or the star in the address bar", systemImage: "star")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 2) {
-                        ForEach(bookmarks.root) { node in
-                            item(for: node)
-                        }
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(bookmarks.root) { node in
+                        item(for: node)
                     }
                 }
-                .scrollIndicators(.never)
-
-                Menu {
-                    BookmarkMenuItems(nodes: bookmarks.root, open: open, openAll: openAll, offersOpenAll: false)
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .buttonStyle(ChromeIconButtonStyle(size: 24))
-                .fixedSize()
-                .help("All Bookmarks")
             }
+            .scrollIndicators(.never)
+
+            Menu {
+                BookmarkMenuItems(nodes: bookmarks.root, open: open, openAll: openAll, offersOpenAll: false)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(ChromeIconButtonStyle(size: 24))
+            .fixedSize()
+            .help("All Bookmarks")
         }
         .padding(.horizontal, BrowserChrome.edgeInset)
         .frame(height: Self.height)

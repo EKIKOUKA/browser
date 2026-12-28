@@ -2,94 +2,149 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// The extensions' buttons next to the address bar, and a menu listing every extension.
+/// Opens the extension controls without taking up space for each action in the toolbar.
 struct ExtensionToolbar: View {
     let store: WebExtensionStore
     let browser: BrowserModel
     @Environment(\.openSettings) private var openSettings
-    /// Only the first few show as buttons; the rest are in the menu.
-    static let visibleLimit = 5
+    @State private var anchor = ViewAnchor()
+    @State private var isShowingExtensions = false
+    @State private var pendingActionID: String?
+    private static let visibleLimit = 3
 
     var body: some View {
-        // Redraws when an extension changes its button.
+        Button { isShowingExtensions.toggle() } label: {
+            Image(systemName: "puzzlepiece.extension")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 34, height: 30)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .help("Extensions")
+        .accessibilityLabel("Extensions")
+        .background(ViewAnchorReader(anchor: anchor))
+        .popover(isPresented: $isShowingExtensions, arrowEdge: .bottom) {
+            extensionMenu
+                .onDisappear {
+                    if let id = pendingActionID {
+                        pendingActionID = nil
+                        store.performAction(of: id, in: browser, anchor: anchor.view)
+                    }
+                }
+        }
+    }
+
+    private var extensionMenu: some View {
+        // Redraw the action icons and badges when the active page's extension state changes.
         let _ = store.actionRevision
         let loaded = store.loadedContexts
 
-        HStack(spacing: 0) {
-            ForEach(loaded.prefix(Self.visibleLimit), id: \.record.id) { item in
-                ExtensionActionButton(store: store, browser: browser, record: item.record)
-            }
-            Menu {
-                ForEach(loaded, id: \.record.id) { item in
-                    Button {
-                        store.performAction(of: item.record.id, in: browser, anchor: nil)
-                    } label: {
-                        if let icon = store.icon(for: item.record, size: 16) {
-                            Image(nsImage: icon)
-                        }
-                        Text(item.record.name)
+        return VStack(alignment: .leading, spacing: 8) {
+            if !loaded.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(loaded.prefix(Self.visibleLimit), id: \.record.id) { item in
+                        actionTile(item.record)
                     }
                 }
-                if !loaded.isEmpty { Divider() }
-                Button("Get Extensions…") { browser.open(ChromeWebStore.home, inNewTab: true) }
-                Button("Manage Extensions…") {
+                if loaded.count > Self.visibleLimit {
+                    Menu("More Extensions") {
+                        ForEach(loaded.dropFirst(Self.visibleLimit), id: \.record.id) { item in
+                            Button(item.record.name) { openAction(item.record.id) }
+                                .disabled(store.action(of: item.record.id, in: browser)?.isEnabled == false)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                }
+                Divider()
+            }
+
+            VStack(spacing: 0) {
+                ExtensionMenuRow(title: "Get Extensions…") {
+                    isShowingExtensions = false
+                    browser.open(ChromeWebStore.home, inNewTab: true)
+                }
+                ExtensionMenuRow(title: "Manage Extensions…") {
+                    isShowingExtensions = false
                     UserDefaults.standard.set(SettingsTab.extensions.rawValue, forKey: SettingsTab.storageKey)
                     openSettings()
                 }
-            } label: {
-                Image(systemName: "puzzlepiece.extension")
             }
-            // A borderless menu tints its label with the accent color and has no hover of its own; this one
-            // looks and responds like the toolbar's other buttons.
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .buttonStyle(ChromeIconButtonStyle(size: 30))
-            .fixedSize()
-            .help("Extensions")
         }
+        .padding(12)
+        .frame(width: 320)
     }
-}
 
-private struct ExtensionActionButton: View {
-    let store: WebExtensionStore
-    let browser: BrowserModel
-    let record: InstalledExtension
-    @State private var anchor = ViewAnchor()
+    private func openAction(_ id: String) {
+        // Let this popover close before the extension presents its own popup.
+        pendingActionID = id
+        isShowingExtensions = false
+    }
 
-    var body: some View {
+    private func actionTile(_ record: InstalledExtension) -> some View {
         let action = store.action(of: record.id, in: browser)
-        let label = action?.label.isEmpty == false ? action!.label : record.name
         let badge = action?.badgeText ?? ""
+        let iconSize: CGFloat = 24
+        let icon = action?.icon(for: CGSize(width: iconSize, height: iconSize))
+            ?? store.icon(for: record, size: iconSize)
 
-        Button {
-            store.performAction(of: record.id, in: browser, anchor: anchor.view)
+        return Button {
+            openAction(record.id)
         } label: {
             ZStack(alignment: .bottomTrailing) {
-                if let icon = action?.icon(for: CGSize(width: 16, height: 16)) ?? store.icon(for: record, size: 16) {
+                if let icon {
                     Image(nsImage: icon)
                         .resizable()
-                        .frame(width: 16, height: 16)
+                        .scaledToFit()
+                        .frame(width: iconSize, height: iconSize)
                 } else {
                     Image(systemName: "puzzlepiece.extension")
+                        .font(.system(size: 20))
+                        .frame(width: iconSize, height: iconSize)
                 }
                 if !badge.isEmpty {
                     Text(badge)
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .monospacedDigit()
                         .lineLimit(1)
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 3)
-                        .frame(minWidth: 12, minHeight: 11)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 15, minHeight: 15)
                         .background(Color.accentColor, in: Capsule())
-                        .offset(x: 6, y: 5)
+                        .offset(x: 8, y: 4)
                 }
             }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(ChromeIconButtonStyle(size: 30))
+        .buttonStyle(.bordered)
         .disabled(action?.isEnabled == false)
-        .help(label)
-        .accessibilityLabel(badge.isEmpty ? label : "\(label), \(badge)")
-        .background(ViewAnchorReader(anchor: anchor))
+        .help(record.name)
+        .accessibilityLabel(Text(record.name))
+        .accessibilityValue(Text(badge))
+    }
+}
+
+private struct ExtensionMenuRow: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .foregroundStyle(isHovered ? Color(nsColor: .selectedMenuItemTextColor) : .primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(isHovered ? Color(nsColor: .selectedContentBackgroundColor) : .clear,
+                            in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }
 

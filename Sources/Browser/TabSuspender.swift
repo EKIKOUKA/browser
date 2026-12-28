@@ -4,18 +4,24 @@ import Foundation
 /// and right away when the system runs low on memory.
 @MainActor
 final class TabSuspender {
-    static let idleInterval: Duration = .seconds(10 * 60)
-    private static let checkInterval: Duration = .seconds(60)
+    static let idleMinutesKey = "tabSuspensionIdleMinutes"
+    static let defaultIdleMinutes = 10
+    static let idleMinuteOptions = [1, 5, 10, 30, 60, 120]
+    private static let checkInterval: Duration = .seconds(10)
+
+    static var idleInterval: Duration {
+        let minutes = UserDefaults.standard.integer(forKey: idleMinutesKey)
+        return .seconds((idleMinuteOptions.contains(minutes) ? minutes : defaultIdleMinutes) * 60)
+    }
 
     private var idleCheck: Task<Void, Never>?
-    private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical],
-                                                                         queue: .main)
+    private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
 
     init(browser: BrowserModel) {
         idleCheck = Task { [weak browser] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.checkInterval)
-                guard let browser else { return }
+                guard !Task.isCancelled, let browser else { return }
                 let cutoff = ContinuousClock.now - Self.idleInterval
                 await browser.suspendTabs(browser.suspendableTabs.filter { $0.lastActive < cutoff })
             }

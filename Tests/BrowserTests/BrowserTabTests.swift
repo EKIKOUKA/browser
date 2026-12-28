@@ -84,6 +84,66 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertFalse(first.isNewTab)
     }
 
+    func testClosingPlayingTabStopsMediaEvenWhenWebViewIsRetained() async throws {
+        let browser = BrowserModel()
+        let opener = try XCTUnwrap(browser.activeTab)
+        let configuration = browser.makeConfiguration()
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+        let tab = browser.openChildTab(of: opener, configuration: configuration, select: true)
+        let webView = try XCTUnwrap(tab.webView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = tab.contentView
+        window.orderFront(nil)
+        defer { window.close() }
+
+        webView.loadHTMLString("<title>Playback test</title>", baseURL: nil)
+        try await waitUntil { !tab.isLoading && tab.pageTitle == "Playback test" }
+
+        // A looping PCM WAV keeps WebKit's media session playing without a fixture file.
+        _ = try await webView.callAsyncJavaScript("""
+            const samples = new Uint8Array(44 + 8000);
+            const wav = new DataView(samples.buffer);
+            const tag = (offset, text) => samples.set([...text].map(char => char.charCodeAt(0)), offset);
+            tag(0, "RIFF");
+            wav.setUint32(4, samples.length - 8, true);
+            tag(8, "WAVE");
+            tag(12, "fmt ");
+            wav.setUint32(16, 16, true);
+            wav.setUint16(20, 1, true);
+            wav.setUint16(22, 1, true);
+            wav.setUint32(24, 8000, true);
+            wav.setUint32(28, 8000, true);
+            wav.setUint16(32, 1, true);
+            wav.setUint16(34, 8, true);
+            tag(36, "data");
+            wav.setUint32(40, samples.length - 44, true);
+            samples.fill(128, 44);
+            const audio = document.createElement('audio');
+            audio.loop = true;
+            audio.src = URL.createObjectURL(new Blob([samples], { type: 'audio/wav' }));
+            document.body.append(audio);
+            audio.play().then(() => { document.title = "Playing"; })
+                .catch(error => { document.title = error.name; });
+            return true;
+            """, contentWorld: .page)
+        try await waitUntil { tab.pageTitle != "Playback test" }
+        XCTAssertEqual(tab.pageTitle, "Playing")
+        let playing = await webView.requestMediaPlaybackState()
+        XCTAssertEqual(playing, .playing)
+
+        browser.closeActiveTab()
+
+        XCTAssertNil(tab.webView)
+        XCTAssertNil(webView.superview)
+        XCTAssertNil(webView.navigationDelegate)
+        XCTAssertNil(webView.uiDelegate)
+        XCTAssertEqual(browser.activeTabID, opener.id)
+        let stopped = await webView.requestMediaPlaybackState()
+        XCTAssertEqual(stopped, .suspended)
+    }
+
     func testClosedTabsAreReleased() async throws {
         let browser = BrowserModel()
         weak var closedTab: BrowserTab?
