@@ -33,12 +33,13 @@ struct WindowSession: Codable, Equatable, Sendable {
     /// browser's data moved into.
     var profileID: UUID?
     var frame: NSRect? = nil
+    var desktopUUID: UUID? = nil
 }
 
 struct SessionSnapshot: Codable, Equatable, Sendable {
     /// The windows open when the app last quit, reopened on launch.
     var windows: [WindowSession] = []
-    /// The windows that were open before the last one closed, for Reopen All Windows from Last Session.
+    /// Recently closed windows, available from the History menu.
     var closedWindows: [WindowSession] = []
 }
 
@@ -76,7 +77,7 @@ final class SessionStore {
         pendingWindows = restoresWindows ? saved.windows : []
         startupFrame = (saved.windows.first ?? saved.closedWindows.first)?.frame
         reopenableWindows = !restoresWindows && !saved.windows.isEmpty ? saved.windows
-            : saved.windows.isEmpty ? saved.closedWindows : []
+            : saved.closedWindows
         _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                    queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveBeforeQuitting() }
@@ -134,11 +135,13 @@ final class SessionStore {
         return pendingWindows.map(\.profileID)
     }
 
-    /// Forgets a window the user closed. Closing the last one keeps the windows for reopening later.
+    /// Saves a closed window even when other browser windows remain open.
     func detach(_ browser: BrowserModel) {
-        guard !isTerminating, openBrowsers.contains(where: { $0 === browser }) else { return }
-        if openBrowsers.count == 1 {
-            reopenableWindows = [browser.windowSession()]
+        guard !isTerminating, !browser.isPrivate,
+              openBrowsers.contains(where: { $0 === browser }) else { return }
+        if !browser.isBlank || openBrowsers.count == 1 {
+            reopenableWindows.insert(browser.windowSession(), at: 0)
+            if reopenableWindows.count > 10 { reopenableWindows.removeLast() }
         }
         browsers.removeAll { $0.browser == nil || $0.browser === browser }
         observeBrowsers()
@@ -148,7 +151,9 @@ final class SessionStore {
     /// Restores the first window of its profile into `browser` when it only has a new tab, and returns the profiles
     /// of the windows to open for the rest.
     func reopenLastSession(reusing browser: BrowserModel?) -> [UUID?] {
+        // History may reuse an existing window. Only move windows on launch.
         var windows = reopenableWindows
+        for index in windows.indices { windows[index].desktopUUID = nil }
         reopenableWindows = []
         if let browser, browser.isBlank, let index = windows.firstIndex(where: { $0.profileID == browser.profileID }) {
             browser.restoreSession(windows.remove(at: index))

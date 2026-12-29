@@ -20,8 +20,7 @@ targetTemplates:
     type: application
     platform: macOS
     sources:
-      - path: Sources/Browser
-      - path: Sources/Shared
+      - path: Browser
     settings:
       base:
         PRODUCT_NAME: Browser
@@ -50,13 +49,19 @@ targetTemplates:
         BROWSER_ICLOUD: NO
         ICLOUD_ENTITLEMENTS_SUFFIX_YES: -iCloud
 targets:
-  # The Mac App Store build: the same app without Sparkle, which the store updates instead.
-  BrowserAppStore:
+  # Distributed directly with a Developer ID, and updated with Sparkle.
+  Browser:
     templates:
       - BrowserApp
+    sources:
+      # Sparkle's license travels with the app that includes it.
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+    dependencies:
+      - package: Sparkle
     info:
-      path: Config/BrowserAppStore-Info.plist
-      properties: &sharedInfo
+      path: Config/Browser-Info.plist
+      properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes:
@@ -78,24 +83,6 @@ targets:
         # Pages may load over plain HTTP, like in any browser. The app's own connections still need HTTPS.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
-    settings:
-      base:
-        CODE_SIGN_ENTITLEMENTS: Config/BrowserAppStore$(PASSKEYS_ENTITLEMENTS_SUFFIX_$(BROWSER_PASSKEYS))$(ICLOUD_ENTITLEMENTS_SUFFIX_$(BROWSER_ICLOUD)).entitlements
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APP_STORE
-  # Distributed directly with a Developer ID, and updated with Sparkle.
-  Browser:
-    templates:
-      - BrowserApp
-    sources:
-      # Sparkle's license travels with the app that includes it.
-      - path: THIRD_PARTY_NOTICES.md
-        buildPhase: resources
-    dependencies:
-      - package: Sparkle
-    info:
-      path: Config/Browser-Info.plist
-      properties:
-        <<: *sharedInfo
         SUFeedURL: $(SPARKLE_FEED_URL)
         SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
         SUEnableAutomaticChecks: true
@@ -108,46 +95,11 @@ targets:
         # PLACEHOLDER, not a real key: replace it with the public key Sparkle's generate_keys prints (see
         # RELEASING.md). Updates stay off until it's set; the release workflow can also pass it in.
         SPARKLE_PUBLIC_ED_KEY: REPLACE_WITH_SPARKLE_PUBLIC_ED_KEY
-  # The browser on iPhone and iPad, sharing bookmarks, search, and iCloud sync with the Mac.
-  BrowserMobile:
-    type: application
-    platform: iOS
-    deploymentTarget: "18.4"
-    sources:
-      - path: Sources/Mobile
-      - path: Sources/Shared
-    info:
-      path: Config/BrowserMobile-Info.plist
-      properties:
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        CFBundleDisplayName: Browser
-        UILaunchScreen: {}
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft,
-                                           UIInterfaceOrientationLandscapeRight]
-        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
-                                                UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        NSCameraUsageDescription: Websites you allow can use the camera, for example for video calls.
-        NSMicrophoneUsageDescription: Websites you allow can use the microphone, for example for calls.
-        NSUserActivityTypes: [NSUserActivityTypeBrowsingWeb]
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoadsInWebContent: true
-    settings:
-      base:
-        PRODUCT_NAME: Browser
-        PRODUCT_MODULE_NAME: BrowserMobile
-        PRODUCT_BUNDLE_IDENTIFIER: dev.athas.browser.mobile
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        TARGETED_DEVICE_FAMILY: "1,2"
-        IPHONEOS_DEPLOYMENT_TARGET: "18.4"
-        # Same as the Mac: BROWSER_ICLOUD=YES signs with iCloud and turns sync on.
-        BROWSER_ICLOUD: NO
-        ICLOUD_ENTITLEMENTS_SUFFIX_YES: -iCloud
-        ICLOUD_CONDITION_YES: ICLOUD_SYNC
-        CODE_SIGN_ENTITLEMENTS: Config/BrowserMobile$(ICLOUD_ENTITLEMENTS_SUFFIX_$(BROWSER_ICLOUD)).entitlements
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(ICLOUD_CONDITION_$(BROWSER_ICLOUD))
+      configs:
+        Debug:
+          PRODUCT_NAME: Browser Dev
+          INFOPLIST_KEY_CFBundleDisplayName: Browser Dev
+          ASSETCATALOG_COMPILER_APPICON_NAME: DevAppIcon
   BrowserTests:
     type: bundle.unit-test
     platform: macOS
@@ -159,6 +111,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.athas.browser.tests
         GENERATE_INFOPLIST_FILE: YES
+      configs:
+        Debug:
+          TEST_HOST: $(BUILT_PRODUCTS_DIR)/Browser Dev.app/Contents/MacOS/Browser Dev
 schemes:
   Browser:
     build:

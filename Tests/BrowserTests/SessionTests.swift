@@ -122,6 +122,22 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(session.reopenableWindows.isEmpty)
     }
 
+    func testClosingOneOfMultipleWindowsKeepsItsTabsForReopening() {
+        let session = SessionStore(file: nil)
+        let closing = BrowserModel()
+        let remaining = BrowserModel()
+        closing.restoreSession(window(["One", "Two"], selected: 1))
+        _ = session.attach(closing)
+        _ = session.attach(remaining)
+
+        session.detach(closing)
+
+        XCTAssertEqual(session.snapshot.windows.count, 1)
+        XCTAssertEqual(session.reopenableWindows.map { $0.tabs.map(\.title) }, [["One", "Two"]])
+        XCTAssertEqual(session.reopenLastSession(reusing: remaining), [])
+        XCTAssertEqual(remaining.activeTab?.title, "Two")
+    }
+
     func testWindowsWaitInTheHistoryMenuWhenNotRestoredOnLaunch() {
         let file = makeFile()
         file.writeNow(try? PropertyListEncoder.binary.encode(SessionSnapshot(windows: [window(["A"]), window(["B"])],

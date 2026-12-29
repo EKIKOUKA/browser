@@ -21,16 +21,6 @@ struct TabStrip: View {
     @State private var suppressedHoverCardTabID: UUID?
     @State private var draggedTabID: UUID?
 
-    @State private var compactScrollOffset: CGFloat = 0
-    @State private var compactFrames: [UUID: CGRect] = [:]
-    @GestureState private var compactDrag: CompactDrag?
-
-    private struct CompactDrag {
-        let id: UUID
-        let displacement: CGFloat
-        let destination: Int
-    }
-
     private var isEditingAddress: Bool { compactAddressBar != nil }
 
     private var spacing: CGFloat { layout == .compact ? 1 : 4 }
@@ -44,11 +34,22 @@ struct TabStrip: View {
     var body: some View {
         Group {
             switch layout {
-                case .horizontal, .compact: horizontalStrip
+                case .horizontal: horizontalStrip
+                case .compact:
+                    CompactTabStrip(browser: browser, hoveredTabID: $hoveredTabID,
+                                    addressBar: compactAddressBar, row: { tab, index, width in
+                        tabItem(for: tab, at: index, width: width)
+                    }, onDragStart: { id in
+                        hoverCardTabID = nil
+                        suppressedHoverCardTabID = id
+                    })
                 case .vertical: sidebar
             }
         }
-        .task(id: hoveredTabID) { await updateHoverCard() }
+        .onChange(of: hoveredTabID) { _, id in
+            if id != suppressedHoverCardTabID { suppressedHoverCardTabID = nil }
+        }
+        .task(id: isEditingAddress ? nil : hoveredTabID) { await updateHoverCard() }
         .task(id: draggedTabID) { await forgetDraggedTabWhenDropped() }
     }
 
@@ -71,6 +72,7 @@ struct TabStrip: View {
         guard draggedTabID != nil else { return }
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(250))
+            
             if NSEvent.pressedMouseButtons & 1 == 0 {
                 draggedTabID = nil
                 return
@@ -94,248 +96,98 @@ struct TabStrip: View {
 
     private var horizontalStrip: some View {
         GeometryReader { geometry in
-            let compact = layout == .compact
-            let rowHeight = compact ? BrowserChrome.navigationBarHeight : BrowserChrome.tabRowHeight
-            let leading = compact ? BrowserChrome.compactTabInset : isFullScreen ? BrowserChrome.edgeInset
+            let rowHeight = BrowserChrome.tabRowHeight
+            let leading = isFullScreen ? BrowserChrome.edgeInset
                 : BrowserChrome.windowButtonsTrailing(titlebarHeight: rowHeight) + 12
-            let trailing = compact ? BrowserChrome.compactTabInset : BrowserChrome.edgeInset
-            let dragWidth = compact ? 0 : minDragAreaWidth
-            let minimum = compact ? 92.0 : minTabWidth
-            let stripWidth = max(0, geometry.size.width - leading - trailing - (compact ? 0 : newTabButtonSize + spacing) - dragWidth)
-            let pinZoneWidth = showsPinDropZone ? pinnedTabWidth + spacing : 0
-            let allPinned = pinnedTabs
-            let pinnedActive = allPinned.contains { $0.element.id == browser.activeTabID }
-            let preferredActiveMinimum: CGFloat = 300
-            // Pinned tabs stay visible when the window can also fit an editable address and a scroll viewport.
-            let pinsFit = CGFloat(allPinned.count) * (pinnedTabWidth + spacing) + pinZoneWidth
-                + preferredActiveMinimum + minimum <= stripWidth
-            let pinned = compact && !pinsFit ? [] : allPinned
-            let scrolling = compact && !pinsFit ? Array(browser.tabs.enumerated()) : unpinnedTabs
-            let pinnedAreaWidth = CGFloat(pinned.count) * (pinnedTabWidth + spacing) + pinZoneWidth
-            let activeInPins = compact && pinsFit && pinnedActive
-            let activeInScroll = compact && scrolling.contains { $0.element.id == browser.activeTabID }
-            let activeScrollAnchor: UnitPoint = scrolling.first?.element.id == browser.activeTabID ? .leading
-                : scrolling.last?.element.id == browser.activeTabID ? .trailing : .center
-            let inactiveCount = max(scrolling.count - (activeInScroll ? 1 : 0), 0)
-            let scrollSpacing = spacing * CGFloat(max(scrolling.count - 1, 0))
-            let scrollingPins = scrolling.filter {
-                $0.element.isPinned && !(activeInScroll && $0.element.id == browser.activeTabID)
-            }.count
-            let regularCount = compact ? inactiveCount - scrollingPins : inactiveCount
-            let activeBudget = max(0, stripWidth - pinnedAreaWidth - (activeInPins ? minimum : 0))
-            let weightedWidth = activeBudget * 2.05 / (CGFloat(regularCount) + 2.05)
-            let activeWidth = min(360, max(min(preferredActiveMinimum, activeBudget), weightedWidth))
-            let activeInPinsExtra = activeInPins ? activeWidth - pinnedTabWidth : 0
-            let availableWidth = max(compact ? 0 : minimum, stripWidth - pinnedAreaWidth - activeInPinsExtra)
-            let scrollActiveWidth = activeInScroll ? min(activeWidth, availableWidth) : 0
-            let unpinnedCount = scrolling.count { !$0.element.isPinned }
-            let referenceWidth = stripWidth - pinnedAreaWidth - scrollSpacing
-                - CGFloat(scrolling.count - unpinnedCount) * pinnedTabWidth
-            let fittedWidth = (referenceWidth / CGFloat(max(unpinnedCount, 1))).rounded(.down)
-            // Keep the selected pill the same width in title and address modes.
-            // Wider inactive tabs use the existing horizontal overflow when they no longer fit.
-            let tabWidth = compact ? min(140, max(120, fittedWidth)) * 1.4
-                                   : min(maxTabWidth, max(minTabWidth, fittedWidth))
-            let tabsWidth = CGFloat(regularCount) * tabWidth + CGFloat(scrollingPins) * pinnedTabWidth
-                + scrollActiveWidth + scrollSpacing
-            let viewportWidth = min(tabsWidth, availableWidth)
-            let edgeExtension: CGFloat = compact ? 2 : 0
-            let tabOrigins = compactTabOrigins(scrolling, activeWidth: scrollActiveWidth, tabWidth: tabWidth)
-            let activePosition = (browser.activeTabID.flatMap { tabOrigins[$0] } ?? 0) - compactScrollOffset
-            let stickyPosition = activeInScroll && tabsWidth > viewportWidth
-                ? dockedTabPosition(activePosition, travel: viewportWidth - scrollActiveWidth, extension: edgeExtension)
-                : activePosition
-            let stickyOffset = stickyPosition - activePosition
+            let trailing = BrowserChrome.edgeInset
+            let pinned = pinnedTabs
+            let scrolling = unpinnedTabs
+            let stripWidth = max(0, geometry.size.width - leading - trailing - newTabButtonSize
+                                 - spacing - minDragAreaWidth)
+            let pinnedWidth = CGFloat(pinned.count) * (pinnedTabWidth + spacing)
+                + (showsPinDropZone ? pinnedTabWidth + spacing : 0)
+            let availableWidth = max(minTabWidth, stripWidth - pinnedWidth)
+            let gaps = CGFloat(max(0, scrolling.count - 1)) * spacing
+            let fittedWidth = ((stripWidth - pinnedWidth - gaps) / CGFloat(max(1, scrolling.count))).rounded(.down)
+            let width = min(maxTabWidth, max(minTabWidth, fittedWidth))
+            let contentWidth = CGFloat(scrolling.count) * width + gaps
 
             HStack(spacing: spacing) {
-                // Pinned tabs stay in view while the others scroll.
                 ForEach(pinned, id: \.element.id) { index, tab in
-                    tabItem(for: tab, at: index, width: activeInPins && tab.id == browser.activeTabID
-                            ? activeWidth : pinnedTabWidth)
+                    tabItem(for: tab, at: index, width: pinnedTabWidth)
                 }
+                
                 if showsPinDropZone {
                     pinDropZone(width: pinnedTabWidth, height: BrowserChrome.tabHeight)
                 }
-
-                ScrollViewReader { scrollProxy in
+                
+                ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
                         HStack(spacing: spacing) {
                             ForEach(scrolling, id: \.element.id) { index, tab in
-                                let width = activeInScroll && tab.id == browser.activeTabID ? scrollActiveWidth
-                                    : compact && tab.isPinned ? pinnedTabWidth : tabWidth
-                                let isActive = activeInScroll && tab.id == browser.activeTabID
-                                let sticky = isActive && stickyOffset != 0
-                                let tabPosition = (tabOrigins[tab.id] ?? 0) - compactScrollOffset
-                                let overlapsStickyTab = stickyOffset != 0 && !isActive && compactDrag == nil
-                                    && tabPosition < stickyPosition + scrollActiveWidth
-                                    && tabPosition + width + spacing > stickyPosition
                                 tabItem(for: tab, at: index, width: width)
-                                    .background {
-                                        if sticky {
-                                            Capsule().fill(Color(nsColor: .windowBackgroundColor))
-                                        }
-                                    }
-                                    .modifier(TabOverlapClipping(
-                                        overlaps: overlapsStickyTab,
-                                        start: stickyPosition - tabPosition,
-                                        width: scrollActiveWidth
-                                    ))
-                                    .offset(x: sticky ? stickyOffset : 0)
                                     .id(tab.id)
-                                    .zIndex(compactDrag?.id == tab.id ? 2 : isActive ? 1 : 0)
                             }
                         }
-                        .frame(width: compact ? tabsWidth : nil, height: rowHeight, alignment: .leading)
+                        .frame(height: rowHeight)
                     }
                     .scrollIndicators(.never)
-                    .scrollClipDisabled(compact)
-                    .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                        guard compact else { return 0 }
-                        return geometry.contentOffset.x + geometry.contentInsets.leading
-                    } action: { _, offset in
-                        compactScrollOffset = offset
-                    }
-                    .scrollDisabled(tabsWidth <= availableWidth)
-                    .task(id: compact ? browser.activeTabID : nil) {
-                        guard activeInScroll, let id = browser.activeTabID else { return }
-                        await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        scrollProxy.scrollTo(id, anchor: activeScrollAnchor)
-                    }
-                    .onChange(of: browser.activeTabID) { _, activeTabID in
-                        guard !compact, let activeTabID, browser.tab(withID: activeTabID)?.isPinned == false else { return }
+                    .scrollDisabled(contentWidth <= availableWidth)
+                    .onChange(of: browser.activeTabID) { _, id in
+                        guard let id, browser.tab(withID: id)?.isPinned == false else { return }
+                        
                         withAnimation(.easeOut(duration: 0.2)) {
-                            scrollProxy.scrollTo(activeTabID)
+                            proxy.scrollTo(id)
                         }
                     }
-                    .onChange(of: isEditingAddress) { _, editing in
-                        guard editing, activeInScroll, let id = browser.activeTabID else { return }
-                        scrollProxy.scrollTo(id, anchor: activeScrollAnchor)
-                    }
-                    .onChange(of: tabsWidth) { _, _ in
-                        guard activeInScroll, tabsWidth > availableWidth, let id = browser.activeTabID else { return }
-                        scrollProxy.scrollTo(id, anchor: activeScrollAnchor)
-                    }
-                    .onChange(of: availableWidth) { _, _ in
-                        guard activeInScroll, let id = browser.activeTabID else { return }
-                        scrollProxy.scrollTo(id, anchor: activeScrollAnchor)
-                    }
                 }
-                .frame(width: viewportWidth)
-                .padding(.horizontal, edgeExtension)
+                .frame(width: min(contentWidth, availableWidth))
                 .clipped()
-                .padding(.horizontal, -edgeExtension)
 
-                if !compact {
-                    Button { browser.addTab() } label: {
-                        Image(systemName: "plus")
+                Button {
+                    browser.addTab()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(ChromeIconButtonStyle(size: newTabButtonSize))
+                .help("New Tab (⌘T)")
+                .accessibilityLabel("New Tab")
+                
+                BrowserWindowDragArea()
+                    .contextMenu {
+                        stripMenu
                     }
-                    .buttonStyle(ChromeIconButtonStyle(size: newTabButtonSize))
-                    .help("New Tab (⌘T)")
-                    .accessibilityLabel("New Tab")
-                }
-
-                if !compact {
-                    BrowserWindowDragArea()
-                        .contextMenu { stripMenu }
-                }
             }
-            .coordinateSpace(name: "CompactTabRow")
             .padding(.leading, leading)
             .padding(.trailing, trailing)
-            .frame(height: compact ? BrowserChrome.compactBandHeight : rowHeight)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(CompactBandStyle(isCompact: compact))
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .animation(.snappy(duration: 0.22), value: browser.tabs.map(\.id))
-            .animation(.snappy(duration: 0.22), value: browser.pinnedCount)
-            .animation(.snappy(duration: 0.22), value: tabWidth)
-            .animation(.snappy(duration: 0.22), value: isEditingAddress)
+            .animation(.snappy(duration: 0.22), value: width)
             .animation(.easeOut(duration: 0.15), value: showsPinDropZone)
         }
-        .frame(height: layout == .compact ? BrowserChrome.navigationBarHeight : BrowserChrome.tabRowHeight)
-    }
-
-    private func dockedTabPosition(_ position: CGFloat, travel: CGFloat, extension edgeExtension: CGFloat) -> CGFloat {
-        guard travel > 0, edgeExtension > 0 else { return 0 }
-        let positionInViewport = min(travel, max(0, position))
-        let transitionWidth = min(edgeExtension, travel / 2)
-        let leadingProgress = max(0, 1 - positionInViewport / transitionWidth)
-        let trailingProgress = max(0, 1 - (travel - positionInViewport) / transitionWidth)
-        // Reach the same docked position during overscroll and after the scroll view settles.
-        return positionInViewport + edgeExtension * (trailingProgress - leadingProgress)
-    }
-
-    private func compactTabOrigins(
-        _ tabs: [(offset: Int, element: BrowserTab)], activeWidth: CGFloat, tabWidth: CGFloat
-    ) -> [UUID: CGFloat] {
-        guard layout == .compact else { return [:] }
-        var origin: CGFloat = 0
-        var origins: [UUID: CGFloat] = [:]
-        for (_, tab) in tabs {
-            origins[tab.id] = origin
-            let width = tab.id == browser.activeTabID ? activeWidth : tab.isPinned ? pinnedTabWidth : tabWidth
-            origin += width + spacing
-        }
-        return origins
-    }
-
-    private struct TabOverlapClipping: ViewModifier {
-        let overlaps: Bool
-        let start: CGFloat
-        let width: CGFloat
-
-        func body(content: Content) -> some View {
-            if overlaps {
-                content.mask {
-                    TabOverlapMask(start: start, width: width).fill(style: FillStyle(eoFill: true))
-                }
-            } else {
-                content
-            }
-        }
-    }
-
-    private struct TabOverlapMask: Shape {
-        let start: CGFloat
-        let width: CGFloat
-
-        func path(in rect: CGRect) -> Path {
-            var path = Path(rect)
-            let overlap = rect.intersection(CGRect(x: start, y: 0, width: width, height: rect.height))
-            if !overlap.isNull {
-                path.addRect(overlap)
-            }
-            return path
-        }
-    }
-
-    private struct CompactBandStyle: ViewModifier {
-        let isCompact: Bool
-
-        func body(content: Content) -> some View {
-            if isCompact {
-                content
-                    .clipShape(Capsule())
-                    .background(Color.primary.opacity(0.095), in: Capsule())
-            } else {
-                content
-            }
-        }
+        .frame(height: BrowserChrome.tabRowHeight)
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 2) {
                 BrowserWindowDragArea()
-                    .contextMenu { stripMenu }
-                Button { tabLayout = .horizontal } label: {
+                    .contextMenu {
+                        stripMenu
+                    }
+                
+                Button {
+                    tabLayout = .horizontal
+                } label: {
                     Image(systemName: "rectangle.topthird.inset.filled")
                 }
                 .buttonStyle(ChromeIconButtonStyle(size: 28))
                 .help("Use Horizontal Tabs (⇧⌘S)")
                 .accessibilityLabel("Use Horizontal Tabs")
-                Button { browser.addTab() } label: {
+                
+                Button {
+                    browser.addTab()
+                } label: {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(ChromeIconButtonStyle(size: 28))
@@ -380,6 +232,7 @@ struct TabStrip: View {
                 .scrollIndicators(.never)
                 .onChange(of: browser.activeTabID) { _, activeTabID in
                     guard let activeTabID, browser.tab(withID: activeTabID)?.isPinned == false else { return }
+                    
                     withAnimation(.easeOut(duration: 0.2)) {
                         scrollProxy.scrollTo(activeTabID)
                     }
@@ -430,117 +283,30 @@ struct TabStrip: View {
                     .opacity(showsSeparator ? 1 : 0)
             }
             .anchorPreference(key: TabFrameKey.self, value: .bounds) { [tab.id: $0] }
-            .overlay(alignment: .leading) {
-                if showsAddress {
-                    // Keep the editor in the moving tab, with draggable space around the text field.
-                    compactAddressBar
-                        .frame(maxWidth: .infinity)
-                        .frame(height: BrowserChrome.compactTabHeight - 8)
-                        .padding(.leading, BrowserChrome.compactTabInset + BrowserChrome.compactIconSlot + 5)
-                        .padding(.trailing, 6)
-                }
-            }
             .onHover { isHovering in
+                guard layout != .compact else { return }
                 if isHovering {
                     hoveredTabID = tab.id
                 } else if hoveredTabID == tab.id {
                     hoveredTabID = nil
                 }
             }
-            .modifier(compactReordering(for: tab, at: index))
+            .modifier(LegacyTabDrag(enabled: layout != .compact, tabID: tab.id, browser: browser,
+                                    draggedTabID: $draggedTabID) {
+                hoverCardTabID = nil
+                suppressedHoverCardTabID = tab.id
+            })
             .contextMenu {
                 tabMenu(for: tab, at: index)
             }
     }
 
-    private func compactReordering(for tab: BrowserTab, at index: Int) -> some ViewModifier {
-        TabReorderingModifier(compact: layout == .compact, tabID: tab.id, index: index, browser: browser,
-                              frames: $compactFrames, drag: _compactDrag,
-                              legacyDragID: $draggedTabID) {
-            hoverCardTabID = nil
-            suppressedHoverCardTabID = tab.id
-        }
-    }
-
-    private struct TabReorderingModifier: ViewModifier {
-        let compact: Bool
-        let tabID: UUID
-        let index: Int
-        let browser: BrowserModel
-        @Binding var frames: [UUID: CGRect]
-        let drag: GestureState<CompactDrag?>
-        @Binding var legacyDragID: UUID?
-        let hideHoverCard: () -> Void
-
-        func body(content: Content) -> some View {
-            if compact {
-                content
-                    .offset(x: offset)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("CompactTabRow")) } action: {
-                        frames[tabID] = $0
-                    }
-                    .zIndex(drag.wrappedValue?.id == tabID ? 1 : 0)
-                    .animation(drag.wrappedValue?.id == tabID ? nil : .snappy(duration: 0.18), value: offset)
-                    .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("CompactTabRow"))
-                        .updating(drag) { value, state, _ in
-                            if state == nil { hideHoverCard() }
-                            state = position(for: value.translation.width)
-                        }
-                        .onEnded { value in
-                            guard let position = position(for: value.translation.width) else { return }
-                            withAnimation(.snappy(duration: 0.18)) {
-                                browser.moveTab(tabID, to: position.destination)
-                            }
-                        })
-            } else {
-                content
-                    .onDrag {
-                        legacyDragID = tabID
-                        hideHoverCard()
-                        return NSItemProvider(object: tabID.uuidString as NSString)
-                    }
-                    .onDrop(of: [.text], delegate: TabDropDelegate(targetTabID: tabID, browser: browser,
-                                                                   draggedTabID: $legacyDragID))
-            }
-        }
-
-        private var offset: CGFloat {
-            guard let drag = drag.wrappedValue, let source = browser.tabs.firstIndex(where: { $0.id == drag.id }),
-                  let frame = frames[drag.id] else { return 0 }
-            if tabID == drag.id { return drag.displacement }
-            if index > source && index <= drag.destination { return -(frame.width + 1) }
-            if index < source && index >= drag.destination { return frame.width + 1 }
-            return 0
-        }
-
-        private func position(for translation: CGFloat) -> CompactDrag? {
-            guard browser.tabs.indices.contains(index), let frame = frames[tabID] else { return nil }
-            let peers = browser.tabs.enumerated().compactMap { index, tab -> (Int, CGRect)? in
-                guard tab.isPinned == browser.tabs[self.index].isPinned, let rect = frames[tab.id] else { return nil }
-                return (index, rect)
-            }
-            guard let first = peers.first, let last = peers.last else { return nil }
-            let displacement = min(last.1.maxX - frame.maxX, max(first.1.minX - frame.minX, translation))
-            let leadingEdge = frame.minX + displacement
-            let trailingEdge = frame.maxX + displacement
-            let edgeTolerance: CGFloat = 5
-            let destination = peers.reduce(index) { target, peer in
-                let rightEdgeThreshold = peer.1.maxX - edgeTolerance
-                if displacement > 0, peer.0 > index, trailingEdge >= rightEdgeThreshold {
-                    return peer.0
-                }
-                let leftEdgeThreshold = peer.1.minX + edgeTolerance
-                if displacement < 0, peer.0 < index, leadingEdge <= leftEdgeThreshold {
-                    return min(target, peer.0)
-                }
-                return target
-            }
-            return CompactDrag(id: tabID, displacement: displacement, destination: destination)
-        }
-    }
-
     /// Shows the card after a short delay, then follows the pointer between tabs without waiting again.
     private func updateHoverCard() async {
+        if isEditingAddress {
+            hoverCardTabID = nil
+            return
+        }
         guard let hoveredTabID else {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
@@ -560,35 +326,394 @@ struct TabStrip: View {
 
     @ViewBuilder
     private func tabMenu(for tab: BrowserTab, at index: Int) -> some View {
-        Button("New Tab") { browser.addTab(after: tab.id) }
+        Button("New Tab") {
+            browser.addTab(after: tab.id)
+        }
         Divider()
-        Button("Reload") { browser.reloadTab(tab.id) }
-            .disabled(tab.isNewTab)
-        Button("Duplicate") { browser.duplicateTab(tab.id) }
-        Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { browser.setPinned(!tab.isPinned, for: tab.id) }
+        
+        Button("Reload") {
+            browser.reloadTab(tab.id)
+        }
+        .disabled(tab.isNewTab)
+        
+        Button("Duplicate") {
+            browser.duplicateTab(tab.id)
+        }
+        
+        Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") {
+            browser.setPinned(!tab.isPinned, for: tab.id)
+        }
+        
         Button("Copy Link") {
             guard let url = tab.url else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(url.absoluteString, forType: .string)
         }
         .disabled(tab.url == nil)
+        
         Divider()
-        Button("Close Tab") { browser.closeTab(tab.id) }
-        Button("Close Other Tabs") { browser.closeOtherTabs(than: tab.id) }
-            .disabled(!browser.canCloseOtherTabs(than: tab.id))
-        Button("Close Tabs to the Right") { browser.closeTabs(after: tab.id) }
-            .disabled(!browser.tabs.dropFirst(index + 1).contains { !$0.isPinned })
-        Divider()
-        Button("Reopen Closed Tab") { browser.reopenClosedTab() }
-            .disabled(!browser.canReopenClosedTab)
+        Button("Close Tab") {
+            browser.closeTab(tab.id)
+        }
+        
+        Button("Close Other Tabs") {
+            browser.closeOtherTabs(than: tab.id)
+        }
+        .disabled(!browser.canCloseOtherTabs(than: tab.id))
+        
+        Button("Close Tabs to the Right") {
+            browser.closeTabs(after: tab.id)
+        }
+        .disabled(!browser.tabs.dropFirst(index + 1).contains { !$0.isPinned })
     }
 
     @ViewBuilder
     private var stripMenu: some View {
-        Button("New Tab") { browser.addTab() }
-        Button("Reopen Closed Tab") { browser.reopenClosedTab() }
-            .disabled(!browser.canReopenClosedTab)
+        Button("New Tab") {
+            browser.addTab()
+        }
     }
+}
+
+private struct LegacyTabDrag: ViewModifier {
+    let enabled: Bool
+    let tabID: UUID
+    let browser: BrowserModel
+    @Binding var draggedTabID: UUID?
+    let onDragStart: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrag {
+                draggedTabID = tabID
+                onDragStart()
+                return NSItemProvider(object: tabID.uuidString as NSString)
+            }
+            .onDrop(of: [.text], delegate: TabDropDelegate(targetTabID: tabID, browser: browser,
+                                                           draggedTabID: $draggedTabID))
+        } else {
+            content
+        }
+    }
+}
+
+private struct CompactTabStrip<Row: View>: View {
+    let browser: BrowserModel
+    @Binding var hoveredTabID: UUID?
+    let addressBar: AnyView?
+    @ViewBuilder var row: (BrowserTab, Int, CGFloat) -> Row
+    let onDragStart: (UUID) -> Void
+
+    @State private var hoverPoint: CGPoint?
+    @State private var scrollOffset: CGFloat = 0
+    @State private var scrollPosition = ScrollPosition()
+    @GestureState private var drag: Drag?
+
+    private static var spacing: CGFloat { 1 }
+    private static var inset: CGFloat { 3 }
+
+    private struct Slot: Equatable {
+        let id: UUID
+        let index: Int
+        let pinned: Bool
+        let x: CGFloat
+        let width: CGFloat
+
+        var end: CGFloat { x + width }
+    }
+
+    private struct Layout: Equatable {
+        let activeID: UUID?
+        let pinned: [Slot]
+        let scrolling: [Slot]
+        let pinnedWidth: CGFloat
+        let contentWidth: CGFloat
+        let viewport: CGFloat
+
+        var maxOffset: CGFloat { max(0, contentWidth - viewport) }
+        var active: Slot? { scrolling.first { $0.id == activeID } }
+
+        func visibleX(_ slot: Slot, offset: CGFloat) -> CGFloat {
+            let x = slot.x - offset
+            guard slot.id == activeID else { return x }
+            return min(max(0, viewport - slot.width), max(0, x))
+        }
+    }
+
+    private struct Viewport: Equatable {
+        let layout: Layout
+        let offset: CGFloat
+    }
+
+    private struct Drag {
+        let source: Slot
+        let displacement: CGFloat
+        let destination: Int
+    }
+
+    private func layout(for width: CGFloat) -> Layout {
+        let tabs = browser.tabs
+        let activeID = browser.activeTabID
+        let gap = Self.spacing
+        let pinnedWidth: CGFloat = 40
+        let minimumActiveWidth: CGFloat = 300
+        let pinCount = browser.pinnedCount
+        let separatePins = CGFloat(pinCount) * (pinnedWidth + gap) + minimumActiveWidth + 92 <= width
+        let fixedCount = separatePins ? pinCount : 0
+        let fixedWidth = CGFloat(fixedCount) * (pinnedWidth + gap)
+        let activeIsPinned = fixedCount > 0 && tabs.prefix(fixedCount).contains { $0.id == activeID }
+        let regular = tabs.dropFirst(pinCount).count { $0.id != activeID }
+        let activeBudget = max(0, width - fixedWidth - (activeIsPinned ? 92 : 0))
+        let activeWidth = min(360, max(min(minimumActiveWidth, activeBudget),
+                                       activeBudget * 2.05 / (CGFloat(regular) + 2.05)))
+        let scrollingTabs = tabs.dropFirst(fixedCount)
+        let gaps = CGFloat(max(0, scrollingTabs.count - 1)) * gap
+        let unpinnedCount = scrollingTabs.count { !$0.isPinned }
+        let referenceWidth = width - fixedWidth - gaps - CGFloat(scrollingTabs.count - unpinnedCount) * pinnedWidth
+        let inactiveWidth = min(140, max(120, (referenceWidth / CGFloat(max(1, unpinnedCount))).rounded(.down))) * 1.4
+
+        var fixedX: CGFloat = 0
+        var scrollingX: CGFloat = 0
+        var fixed: [Slot] = []
+        var scrolling: [Slot] = []
+        for (index, tab) in tabs.enumerated() {
+            let slotWidth = tab.id == activeID ? activeWidth : tab.isPinned ? pinnedWidth : inactiveWidth
+            if index < fixedCount {
+                fixed.append(Slot(id: tab.id, index: index, pinned: tab.isPinned, x: fixedX, width: slotWidth))
+                fixedX += slotWidth + gap
+            } else {
+                scrolling.append(Slot(id: tab.id, index: index, pinned: tab.isPinned, x: scrollingX, width: slotWidth))
+                scrollingX += slotWidth + gap
+            }
+        }
+        let contentWidth = max(0, scrollingX - gap)
+        return Layout(activeID: activeID, pinned: fixed, scrolling: scrolling, pinnedWidth: fixedX,
+                      contentWidth: contentWidth, viewport: min(contentWidth, max(0, width - fixedX)))
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let layout = layout(for: max(0, geometry.size.width - 2 * Self.inset))
+            let offset = layout.maxOffset > 0 ? scrollOffset : 0
+            let viewport = Viewport(layout: layout, offset: offset)
+            HStack(spacing: 0) {
+                if !layout.pinned.isEmpty {
+                    HStack(spacing: Self.spacing) {
+                        ForEach(layout.pinned, id: \.id) { slot in
+                            tab(slot, peers: layout.pinned)
+                        }
+                    }
+                    .padding(.trailing, Self.spacing)
+                }
+                scrollingStrip(viewport)
+            }
+            .coordinateSpace(name: "CompactTabRow")
+            .padding(.horizontal, Self.inset)
+            .frame(height: BrowserChrome.compactBandHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .leading) { addressEditor(in: viewport) }
+            .contentShape(Capsule())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    hoverPoint = point
+                    updateHover(at: point, in: viewport)
+                case .ended:
+                    hoverPoint = nil
+                    hoveredTabID = nil
+                }
+            }
+            .onChange(of: viewport) { _, updated in
+                updateHover(at: hoverPoint, in: updated)
+            }
+            .onChange(of: drag != nil) { _, _ in
+                updateHover(at: hoverPoint, in: viewport)
+            }
+            .clipShape(Capsule())
+            .background(Color.primary.opacity(0.095), in: Capsule())
+            .frame(maxHeight: .infinity)
+        }
+        .frame(height: BrowserChrome.navigationBarHeight)
+    }
+
+    @ViewBuilder
+    private func addressEditor(in viewport: Viewport) -> some View {
+        if let addressBar,
+           let slot = viewport.layout.active ?? viewport.layout.pinned.first(where: { $0.id == viewport.layout.activeID }) {
+            let layout = viewport.layout
+            let x = layout.active == nil ? slot.x : layout.pinnedWidth + layout.visibleX(slot, offset: viewport.offset)
+            let leading = BrowserChrome.compactTabInset + BrowserChrome.compactIconSlot + 5
+            // AppKit scrolls a field into view on focus. Host it alongside the scroll view so focus doesn't move tabs.
+            addressBar
+                .frame(width: max(0, slot.width - leading - 6), height: BrowserChrome.compactTabHeight - 8)
+                .offset(x: Self.inset + x + leading + dragOffset(for: slot))
+        }
+    }
+
+    private func updateHover(at point: CGPoint?, in viewport: Viewport) {
+        guard let point, drag == nil,
+              abs(point.y - BrowserChrome.compactBandHeight / 2) <= BrowserChrome.compactTabHeight / 2 else {
+            hoveredTabID = nil
+            return
+        }
+
+        let layout = viewport.layout
+        let x = point.x - Self.inset
+        let scrollX = x - layout.pinnedWidth
+        if scrollX >= 0, scrollX < layout.viewport {
+            // The docked tab is drawn over the scroll contents, so it also wins their shared hit area.
+            if let selected = layout.active {
+                let leading = layout.visibleX(selected, offset: viewport.offset)
+                if scrollX >= leading, scrollX < leading + selected.width {
+                    hoveredTabID = selected.id
+                    return
+                }
+            }
+            let contentX = scrollX + viewport.offset
+            hoveredTabID = layout.scrolling.first {
+                $0.id != layout.activeID && contentX >= $0.x && contentX < $0.end
+            }?.id
+        } else {
+            hoveredTabID = layout.pinned.first { x >= $0.x && x < $0.end }?.id
+        }
+    }
+
+    private func scrollingStrip(_ viewport: Viewport) -> some View {
+        let layout = viewport.layout
+        let offset = viewport.offset
+        let active = layout.active
+        let activeX = active.map { layout.visibleX($0, offset: offset) } ?? 0
+        let dockOffset = active.map { activeX - ($0.x - offset) } ?? 0
+
+        return ScrollView(.horizontal) {
+            HStack(spacing: Self.spacing) {
+                ForEach(layout.scrolling, id: \.id) { slot in
+                    let selected = slot.id == layout.activeID
+                    let x = slot.x - offset
+                    let overlaps = !selected && dockOffset != 0 && drag == nil
+                        && x < activeX + (active?.width ?? 0) && x + slot.width + Self.spacing > activeX
+                    tab(slot, peers: layout.scrolling)
+                        .background {
+                            if selected && dockOffset != 0 {
+                                Capsule().fill(Color(nsColor: .windowBackgroundColor))
+                            }
+                        }
+                        .modifier(TabOverlapClipping(overlaps: overlaps, start: activeX - x,
+                                                      width: active?.width ?? 0))
+                        .offset(x: selected ? dockOffset : 0)
+                        .zIndex(drag?.source.id == slot.id ? 2 : selected ? 1 : 0)
+                }
+            }
+            .frame(width: layout.contentWidth, height: BrowserChrome.navigationBarHeight, alignment: .leading)
+        }
+        .scrollIndicators(.never)
+        .scrollDisabled(layout.maxOffset == 0)
+        .scrollPosition($scrollPosition)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x + $0.contentInsets.leading } action: { _, x in
+            scrollOffset = x
+        }
+        .onChange(of: viewport) { old, new in
+            guard old.layout != new.layout, new.layout.maxOffset > 0,
+                  let target = new.layout.active else { return }
+            let previous = old.layout.active
+            let removedTabs = new.layout.pinned.count + new.layout.scrolling.count
+                < old.layout.pinned.count + old.layout.scrolling.count
+            let oldSlot = removedTabs ? previous : old.layout.scrolling.first { $0.id == target.id }
+            guard let oldSlot else {
+                // Reveal a newly opened tab with the minimum needed scroll.
+                let x = target.x - old.offset
+                let visibleX = min(max(0, new.layout.viewport - target.width), max(0, x))
+                scrollPosition.scrollTo(x: min(new.layout.maxOffset, max(0, target.x - visibleX)))
+                return
+            }
+            let oldX = old.layout.visibleX(oldSlot, offset: old.offset)
+            let targetX = oldX + oldSlot.width >= old.layout.viewport - 0.5
+                ? new.layout.viewport - target.width : oldX
+            let visibleX = min(max(0, new.layout.viewport - target.width), max(0, targetX))
+            let x = min(new.layout.maxOffset, max(0, target.x - visibleX))
+            if abs(x - new.offset) > 0.5 {
+                scrollPosition.scrollTo(x: x)
+            }
+        }
+        .frame(width: layout.viewport)
+        .clipped()
+    }
+
+    private func tab(_ slot: Slot, peers: [Slot]) -> some View {
+        row(browser.tabs[slot.index], slot.index, slot.width)
+            .offset(x: dragOffset(for: slot))
+            .zIndex(drag?.source.id == slot.id ? 1 : 0)
+            .animation(drag?.source.id == slot.id ? nil : .snappy(duration: 0.18), value: dragOffset(for: slot))
+            .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("CompactTabRow"))
+                .updating($drag) { value, state, _ in
+                    if state == nil { onDragStart(slot.id) }
+                    state = dragPosition(for: slot, among: peers, translation: value.translation.width)
+                }
+                .onEnded { value in
+                    let result = dragPosition(for: slot, among: peers, translation: value.translation.width)
+                    withAnimation(.snappy(duration: 0.18)) {
+                        browser.moveTab(slot.id, to: result.destination)
+                    }
+                })
+    }
+
+    private func dragOffset(for slot: Slot) -> CGFloat {
+        guard let drag else { return 0 }
+        let source = drag.source
+        if slot.id == source.id { return drag.displacement }
+        if slot.index > source.index && slot.index <= drag.destination { return -(source.width + Self.spacing) }
+        if slot.index < source.index && slot.index >= drag.destination { return source.width + Self.spacing }
+        return 0
+    }
+
+    private func dragPosition(for source: Slot, among slots: [Slot], translation: CGFloat) -> Drag {
+        let peers = slots.filter { $0.pinned == source.pinned }
+        let first = peers.first ?? source
+        let last = peers.last ?? source
+        let movement = min(last.end - source.end, max(first.x - source.x, translation))
+        let tolerance: CGFloat = 5
+        let destination: Int
+        if movement > 0 {
+            destination = peers.last { $0.index > source.index && source.end + movement >= $0.end - tolerance }?.index
+                ?? source.index
+        } else {
+            destination = peers.first { $0.index < source.index && source.x + movement <= $0.x + tolerance }?.index
+                ?? source.index
+        }
+        return Drag(source: source, displacement: movement, destination: destination)
+    }
+
+    private struct TabOverlapClipping: ViewModifier {
+        let overlaps: Bool
+        let start: CGFloat
+        let width: CGFloat
+
+        func body(content: Content) -> some View {
+            if overlaps {
+                let visible = TabOverlapMask(start: start, width: width)
+                content
+                    .contentShape(.interaction, visible, eoFill: true)
+                    .mask { visible.fill(style: FillStyle(eoFill: true)) }
+            } else {
+                content
+            }
+        }
+    }
+
+    private struct TabOverlapMask: Shape {
+        let start: CGFloat
+        let width: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path(rect)
+            let overlap = rect.intersection(CGRect(x: start, y: 0, width: width, height: rect.height))
+            if !overlap.isNull {
+                path.addRect(overlap)
+            }
+            return path
+        }
+    }
+
 }
 
 private struct TabItem: View {
@@ -821,14 +946,15 @@ private struct TabIcon: View {
 struct TabHoverCard: View {
     let tab: BrowserTab
     let isActive: Bool
+    let compact: Bool
 
     static let width: CGFloat = 280
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: compact ? 20 : 12, style: .continuous)
 
-        VStack(alignment: .leading, spacing: 0) {
-            if !isActive, !tab.isNewTab, let thumbnail = tab.thumbnail {
+        let content = VStack(alignment: .leading, spacing: 0) {
+            if (compact || !isActive), !tab.isNewTab, let thumbnail = tab.thumbnail {
                 thumbnail
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -839,12 +965,12 @@ struct TabHoverCard: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(tab.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: compact ? .medium : .semibold))
                     .tracking(-0.1)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 5) {
-                    if tab.isSecure {
+                    if !compact, tab.isSecure {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 8.5, weight: .semibold))
                     }
@@ -859,10 +985,21 @@ struct TabHoverCard: View {
             .padding(.vertical, 10)
         }
         .frame(width: Self.width, alignment: .leading)
-        .background(.regularMaterial, in: shape)
-        .clipShape(shape)
-        .overlay { shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 1) }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        if compact {
+            content
+                .clipShape(shape)
+                .glassEffect(.regular, in: shape)
+                .task(id: tab.url) {
+                    // Inactive tabs reuse the snapshot taken when leaving them.
+                    if isActive { tab.captureThumbnail() }
+                }
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 1) }
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        }
     }
 
     private var subtitle: String {
@@ -961,9 +1098,9 @@ struct ChromeCloseButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(isHovered ? Color.primary : Color.secondary)
             .opacity(isCircular && configuration.isPressed ? 0.7 : 1)
-            .background(isCircular ? Color.clear : configuration.isPressed ? Color.primary.opacity(0.14) :
+            .background(configuration.isPressed ? Color.primary.opacity(0.14) :
                         isHovered ? Color.primary.opacity(0.09) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        in: isCircular ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 6, style: .continuous)))
             .onHover { isHovered = $0 }
     }
 }

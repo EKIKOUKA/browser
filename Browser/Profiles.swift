@@ -345,6 +345,13 @@ final class ProfileStore {
         }
     }
 
+    /// Looks up the model for the actual AppKit window, independently of SwiftUI focus.
+    func browser(for window: NSWindow) -> BrowserModel? {
+        browsers.lazy.compactMap(\.browser).first {
+            $0.window === window || $0.activeTab?.webView?.window === window
+        }
+    }
+
     /// The frontmost normal window of a profile, for pages opened from a window that isn't a browser's, like the
     /// bookmarks manager.
     func frontmostBrowser(in profileID: UUID) -> BrowserModel? {

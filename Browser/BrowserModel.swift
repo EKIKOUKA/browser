@@ -34,6 +34,9 @@ final class BrowserModel {
             if let pendingWindowFrame, window != nil {
                 restoreWindowFrame(pendingWindowFrame)
             }
+            #if LOCAL_DESKTOP_RESTORE && !APP_STORE
+            restorePendingDesktop()
+            #endif
         }
     }
     @ObservationIgnored private var pendingWindowFrame: NSRect?
@@ -393,13 +396,36 @@ final class BrowserModel {
         tabs.count == 1 && tabs[0].isNewTab
     }
 
+    #if LOCAL_DESKTOP_RESTORE && !APP_STORE
+    @ObservationIgnored private var pendingDesktop: UUID?
+
+    private func restorePendingDesktop() {
+        guard let pendingDesktop, let window else { return }
+        // SwiftUI finishes ordering newly created windows on the active Space first.
+        Task { @MainActor [weak self, weak window] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, let window, self.window === window, self.pendingDesktop == pendingDesktop else { return }
+            self.pendingDesktop = nil
+            DesktopSpaces.shared?.restore(pendingDesktop, for: window)
+        }
+    }
+
+    private var desktopUUID: UUID? {
+        guard !isPrivate else { return nil }
+        return pendingDesktop ?? window.flatMap { DesktopSpaces.shared?.desktop(of: $0) }
+    }
+    #else
+    private var desktopUUID: UUID? { nil }
+    #endif
+
     func windowSession() -> WindowSession {
         WindowSession(tabs: tabs.map { tab in
             let isBlank = tab.isNewTab || tab.url == nil
             return TabSession(url: isBlank ? nil : tab.url, title: tab.pageTitle,
                               interactionState: isBlank ? nil : tab.interactionState as? Data, isPinned: tab.isPinned)
         }, selectedIndex: tabs.firstIndex { $0.id == activeTabID } ?? 0, profileID: profileID,
-        frame: window.flatMap { $0.styleMask.contains(.fullScreen) ? nil : $0.frame } ?? pendingWindowFrame)
+        frame: window.flatMap { $0.styleMask.contains(.fullScreen) ? nil : $0.frame } ?? pendingWindowFrame,
+        desktopUUID: desktopUUID)
     }
 
     func restoreWindowFrame(_ frame: NSRect) {
@@ -425,6 +451,12 @@ final class BrowserModel {
     /// Pinned tabs come first, even from a file that saved them elsewhere.
     func restoreSession(_ session: WindowSession) {
         if let frame = session.frame { restoreWindowFrame(frame) }
+        #if LOCAL_DESKTOP_RESTORE && !APP_STORE
+        if !isPrivate {
+            pendingDesktop = session.desktopUUID
+            restorePendingDesktop()
+        }
+        #endif
         guard !session.tabs.isEmpty else { return }
         tabs.forEach { $0.stopWaitingForSelection() }
         let restored = session.tabs.map { saved in
@@ -542,3 +574,74 @@ final class BrowserModel {
         }
     }
 }
+
+#if LOCAL_DESKTOP_RESTORE && !APP_STORE
+/// Opt in on the local Browser target only. Resolve private symbols at runtime so
+/// a missing API or a deleted desktop never prevents normal session restoration.
+@MainActor
+private final class DesktopSpaces {
+    static let shared = DesktopSpaces()
+
+    private typealias Connection = @convention(c) () -> Int32
+    private typealias Displays = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    private typealias Membership = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias Move = @convention(c) (Int32, CFArray, UInt64) -> Void
+
+    private let connection: Int32
+    private let displays: Displays
+    private let membership: Membership
+    private let move: Move
+
+    private init?() {
+        guard let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) else {
+            return nil
+        }
+        guard let main = dlsym(library, "SLSMainConnectionID"),
+              let screens = dlsym(library, "SLSCopyManagedDisplaySpaces"),
+              let spaces = dlsym(library, "SLSCopySpacesForWindows"),
+              let relocate = dlsym(library, "SLSMoveWindowsToManagedSpace") else {
+            dlclose(library)
+            return nil
+        }
+        connection = unsafeBitCast(main, to: Connection.self)()
+        displays = unsafeBitCast(screens, to: Displays.self)
+        membership = unsafeBitCast(spaces, to: Membership.self)
+        move = unsafeBitCast(relocate, to: Move.self)
+    }
+
+    /// Space numbers can change across logins. Only persist ordinary desktop UUIDs.
+    private func desktops() -> [UUID: UInt64] {
+        guard let screens = displays(connection)?.takeRetainedValue() as? [[String: Any]] else { return [:] }
+        var result: [UUID: UInt64] = [:]
+        for screen in screens {
+            guard let spaces = screen["Spaces"] as? [[String: Any]] else { continue }
+            for space in spaces where space["type"] as? Int == 0 {
+                guard let name = space["uuid"] as? String, let uuid = UUID(uuidString: name),
+                      let number = space["ManagedSpaceID"] as? UInt64 else { continue }
+                result[uuid] = number
+            }
+        }
+        return result
+    }
+
+    private func currentSpace(of window: NSWindow) -> UInt64? {
+        guard window.windowNumber > 0, !window.styleMask.contains(.fullScreen),
+              !window.collectionBehavior.contains(.canJoinAllSpaces),
+              let ids = membership(connection, 7, [window.windowNumber] as CFArray)?.takeRetainedValue() as? [UInt64],
+              ids.count == 1 else { return nil }
+        return ids.first
+    }
+
+    func desktop(of window: NSWindow) -> UUID? {
+        guard let number = currentSpace(of: window) else { return nil }
+        return desktops().first { $0.value == number }?.key
+    }
+
+    func restore(_ uuid: UUID, for window: NSWindow) {
+        guard let current = currentSpace(of: window) else { return }
+        let available = desktops()
+        guard let target = available[uuid], target != current, available.values.contains(current) else { return }
+        move(connection, [window.windowNumber] as CFArray, target)
+    }
+}
+#endif

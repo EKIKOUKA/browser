@@ -304,29 +304,46 @@ struct BookmarkMenu: View {
     }
 
     var body: some View {
-        Button("Open") { browser.open(bookmark.url) }
-        Button("Open in New Tab") { browser.open(bookmark.url, inNewTab: true) }
+        Button("Open") {
+            browser.open(bookmark.url)
+        }
+        
+        Button("Open in New Tab") {
+            browser.open(bookmark.url, inNewTab: true)
+        }
+        
         Button("Open in New Window") {
             guard let profileID else { return }
+            
             openWindow(id: browser.isPrivate ? BrowserApp.privateWindowID : BrowserApp.windowID,
                        value: ProfileWindowRequest(profileID: profileID, urls: [bookmark.url]))
         }
         .disabled(profileID == nil)
+        
         Button("Open in Private Window") {
             guard let profileID else { return }
+            
             openWindow(id: BrowserApp.privateWindowID,
                        value: ProfileWindowRequest(profileID: profileID, urls: [bookmark.url]))
         }
         .disabled(profileID == nil)
+        
         Divider()
-        Button("Edit…") { ask(.editBookmark(bookmark.id)) }
+        Button("Edit…") {
+            ask(.editBookmark(bookmark.id))
+        }
+        
         Button("Copy Link") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(bookmark.url.absoluteString, forType: .string)
         }
+        
         BookmarkMoveMenu(id: bookmark.id, bookmarks: bookmarks, ask: ask)
         Divider()
-        Button("Delete", role: .destructive) { bookmarks.remove(bookmark.id) }
+        
+        Button("Delete", role: .destructive) {
+            bookmarks.remove(bookmark.id)
+        }
     }
 }
 
@@ -338,9 +355,11 @@ struct BookmarkMoveMenu: View {
 
     var body: some View {
         let currentFolderID = bookmarks.location(of: id)?.folderID
+        
         Menu("Move to") {
             Button("Bookmarks Bar") { bookmarks.move(id, to: nil) }
                 .disabled(currentFolderID == nil)
+            
             let folders = bookmarks.folders.filter { !bookmarks.isNode($0.id, within: id) }
             if !folders.isEmpty {
                 Divider()
@@ -407,11 +426,13 @@ struct BookmarkEditor: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Bookmark Added")
                 .font(.headline)
+            
             TextField("Name", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .focused($isNameFocused)
                 .onSubmit(done)
             BookmarkFolderPicker(bookmarks: bookmarks, folderID: $folderID)
+            
             HStack {
                 Button("Remove", role: .destructive) {
                     if let bookmarkID { bookmarks.remove(bookmarkID) }

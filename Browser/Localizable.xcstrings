@@ -1,0 +1,241 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "" : {
+
+    },
+    "%@ has more than one profile. Which one do you want to import from?" : {
+
+    },
+    "%@ Profile" : {
+
+    },
+    "%lld minutes" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 分"
+          }
+        }
+      }
+    },
+    "1 minute" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 分"
+          }
+        }
+      }
+    },
+    "A ZIP archive, a CRX package, or an unpacked extension folder." : {
+
+    },
+    "Allow" : {
+
+    },
+    "Ask" : {
+
+    },
+    "Ask where to save each download" : {
+
+    },
+    "Block trackers" : {
+
+    },
+    "Block video autoplay" : {
+
+    },
+    "Bookmark Added" : {
+
+    },
+    "Bookmark pages with ⌘D or the star in the address bar." : {
+
+    },
+    "Bookmarks appear here" : {
+
+    },
+    "Bookmarks, history, and passwords from Safari, Chrome, Arc, Brave, Edge, or Firefox." : {
+
+    },
+    "Browser is your default web browser." : {
+
+    },
+    "Browser isn’t allowed to use your passkeys. You can allow it in System Settings." : {
+
+    },
+    "Chrome Web Store" : {
+
+    },
+    "Clear History and Website Data" : {
+
+    },
+    "Color" : {
+
+    },
+    "Cookies and website data" : {
+
+    },
+    "Default" : {
+
+    },
+    "Don’t Allow" : {
+
+    },
+    "Downloads" : {
+
+    },
+    "Emoji" : {
+
+    },
+    "Empty" : {
+
+    },
+    "Every site is told it’s in Safari." : {
+
+    },
+    "Extensions add features to Browser, like blocking ads or managing passwords." : {
+
+    },
+    "Extensions don’t run in private windows." : {
+
+    },
+    "Extensions from the Chrome Web Store update every day." : {
+
+    },
+    "Get Extensions" : {
+
+    },
+    "History" : {
+
+    },
+    "Import from another browser" : {
+
+    },
+    "Import From Another Browser" : {
+
+    },
+    "Initial" : {
+
+    },
+    "Install from a file" : {
+
+    },
+    "Installed" : {
+
+    },
+    "Its settings and the data it stored are removed too." : {
+
+    },
+    "macOS only lets apps with Full Disk Access read Safari’s bookmarks and history." : {
+
+    },
+    "Name" : {
+
+    },
+    "No sites have asked to use the camera or microphone." : {
+
+    },
+    "Not Found" : {
+
+    },
+    "Not installed" : {
+
+    },
+    "Offer to save passwords" : {
+
+    },
+    "Open an extension’s page and click Add to Browser in the address bar." : {
+
+    },
+    "Passkeys and security keys aren’t available in this build of Browser." : {
+
+    },
+    "Passwords" : {
+
+    },
+    "Private Browsing" : {
+
+    },
+    "Private windows ask again, and forget the answers when they close." : {
+
+    },
+    "Profiles" : {
+
+    },
+    "Reopen windows from last session on launch" : {
+
+    },
+    "Require a click or key press to start videos on any site. Applies to new tabs." : {
+
+    },
+    "Safari Extensions in Your Apps" : {
+
+    },
+    "Search" : {
+
+    },
+    "Search Passwords" : {
+
+    },
+    "Search Sites" : {
+
+    },
+    "Signs you out of most websites." : {
+
+    },
+    "Sites you zoom in or out on are remembered here." : {
+
+    },
+    "Symbol" : {
+
+    },
+    "Sync bookmarks and open tabs" : {
+
+    },
+    "The CSV file still holds your passwords in plain text, where any app can read them." : {
+
+    },
+    "The CSV file was deleted." : {
+
+    },
+    "The last 90 days, like Browser keeps." : {
+
+    },
+    "This can’t be undone." : {
+
+    },
+    "This signs you out of most websites, and can’t be undone." : {
+
+    },
+    "Trackers are blocked on every site." : {
+
+    },
+    "Type or paste an emoji" : {
+
+    },
+    "Unlock to see your saved passwords." : {
+
+    },
+    "Updates" : {
+
+    },
+    "Website Data" : {
+
+    },
+    "Websites can ask you to sign in with your passkeys and security keys." : {
+
+    },
+    "When off, downloads save to the Downloads folder." : {
+
+    },
+    "When off, History ▸ Reopen All Windows from Last Session opens them." : {
+
+    }
+  },
+  "version" : "1.3"
+}

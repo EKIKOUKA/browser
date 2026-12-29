@@ -693,7 +693,8 @@ final class WebExtensionStore {
     }
 
     private func performCommand(for event: NSEvent) -> Bool {
-        guard !contexts.isEmpty, windows().contains(where: { $0.window === event.window }) else { return false }
+        guard !contexts.isEmpty, BrowserCloseCommand.shortcut(event) != "w",
+              windows().contains(where: { $0.window === event.window }) else { return false }
         return loadedContexts.contains { $0.context.performCommand(for: event) }
     }
 }

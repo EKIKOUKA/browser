@@ -51,14 +51,116 @@ final class BrowserModelTests: XCTestCase {
 
     func testClosingLastBlankTabClosesWindow() {
         let browser = BrowserModel()
+        let window = attachWindow(to: browser)
+
+        browser.closeActiveTab()
+
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testOnlyBrowserCommandOwnsCommandW() throws {
+        let menu = try XCTUnwrap(NSApp.mainMenu)
+        let commands = menu.items.compactMap(\.submenu).flatMap(\.items)
+        let closeItems = commands.filter {
+            $0.keyEquivalent.lowercased() == "w" && $0.keyEquivalentModifierMask == .command
+        }
+        XCTAssertEqual(closeItems.count, 1, "Competing shortcuts: \(closeItems)")
+        XCTAssertEqual(closeItems.first?.action, #selector(BrowserCloseCommand.closeTabOrWindow(_:)))
+        XCTAssertTrue(closeItems.first?.target === BrowserCloseCommand.shared)
+        XCTAssertFalse(commands.contains { $0.action == #selector(NSWindow.performClose(_:)) },
+                       "SwiftUI's default Close must not compete with Close Tab")
+    }
+
+    private func closeKey(in window: NSWindow, at time: TimeInterval, repeating: Bool = false,
+                          ignoringModifiers: String = "w") throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: time,
+            windowNumber: window.windowNumber, context: nil, characters: "w",
+            charactersIgnoringModifiers: ignoringModifiers, isARepeat: repeating, keyCode: 13
+        ))
+    }
+
+    private func attachWindow(to browser: BrowserModel) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         browser.window = window
         window.orderFront(nil)
+        return window
+    }
 
-        browser.closeActiveTab()
+    func testCloseWithMissingOrStaleWindowTargetDoesNothing() throws {
+        let command = BrowserCloseCommand()
+        let first = BrowserModel()
+        first.addTab()
+        let second = BrowserModel.makePrivate(downloads: DownloadManager())
+        let front = attachWindow(to: first)
+        let other = attachWindow(to: second)
+        defer {
+            front.close()
+            other.close()
+        }
+        let key = try closeKey(in: front, at: 1)
+        command.perform(in: front, browser: nil, event: nil)
+        command.perform(in: front, browser: second, event: key)
+        command.perform(in: other, browser: second, event: key)
+        XCTAssertTrue(front.isVisible)
+        XCTAssertTrue(other.isVisible)
+        XCTAssertEqual(first.tabs.count, 2)
+        XCTAssertEqual(second.tabs.count, 1)
+    }
 
+    func testUndoKeyCannotBeMisreadAsCloseWhenInputSourceChanges() throws {
+        let undo = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 1,
+            windowNumber: 0, context: nil, characters: "z",
+            charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 6
+        ))
+        XCTAssertEqual(BrowserCloseCommand.shortcut(undo), "z")
+    }
+
+    func testSameKeyCannotCloseLastTabViaSecondRoute() throws {
+        let command = BrowserCloseCommand()
+        let browser = BrowserModel()
+        browser.addTab()
+        let window = attachWindow(to: browser)
+        defer { window.close() }
+        let key = try closeKey(in: window, at: 1, ignoringModifiers: "て")
+        XCTAssertEqual(BrowserCloseCommand.shortcut(key), "w")
+        command.perform(in: window, browser: browser, event: key)
+        command.perform(in: window, browser: browser, event: key)
+        XCTAssertTrue(command.interceptNativeClose(key, browser: browser))
+        XCTAssertEqual(browser.tabs.count, 1)
+        XCTAssertTrue(window.isVisible)
+        let next = try closeKey(in: window, at: 1.01)
+        command.perform(in: window, browser: browser, event: next)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testNativeCloseShortcutKeepsWindowWithRemainingTabs() throws {
+        let command = BrowserCloseCommand()
+        let browser = BrowserModel()
+        browser.addTab()
+        let window = attachWindow(to: browser)
+        let delegate = BrowserWindowCloseDelegate()
+        window.delegate = delegate
+        defer { window.close() }
+
+        let key = try closeKey(in: window, at: 1)
+        delegate.handleClose = { command.interceptNativeClose(key, browser: browser) }
+
+        window.performClose(nil)
+        XCTAssertEqual(browser.tabs.count, 1)
+        XCTAssertTrue(window.isVisible)
+
+        let repeatKey = try closeKey(in: window, at: 2, repeating: true)
+        delegate.handleClose = { command.interceptNativeClose(repeatKey, browser: browser) }
+        window.performClose(nil)
+        XCTAssertTrue(window.isVisible)
+
+        let next = try closeKey(in: window, at: 3)
+        delegate.handleClose = { command.interceptNativeClose(next, browser: browser) }
+        window.performClose(nil)
         XCTAssertFalse(window.isVisible)
     }
 

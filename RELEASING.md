@@ -54,16 +54,11 @@ Set these in the repository's Settings ▸ Secrets and variables ▸ Actions.
 
 ## Passkeys
 
-WebKit only lets an app use passkeys and security keys on any website if Apple grants it the `com.apple.developer.web-browser.public-key-credential` entitlement. The code is ready: builds with `BROWSER_PASSKEYS=YES` are signed with `Config/Browser-Passkeys.entitlements` (or `Config/BrowserAppStore-Passkeys.entitlements`), the app asks once for permission to use the user's passkeys, and Settings ▸ Passwords shows the state. Other builds leave the entitlement out, since an app signed with it but without a matching provisioning profile won't launch.
+WebKit only lets an app use passkeys and security keys on any website if Apple grants it the `com.apple.developer.web-browser.public-key-credential` entitlement. The code is ready: builds with `BROWSER_PASSKEYS=YES` are signed with `Config/Browser-Passkeys.entitlements`, the app asks once for permission to use the user's passkeys, and Settings ▸ Passwords shows the state. Other builds leave the entitlement out, since an app signed with it but without a matching provisioning profile won't launch.
 
 1. The Account Holder fills in Apple's [macOS Browsers Passkeys request form](https://developer.apple.com/contact/request/macos-browsers-passkeys/) for the App ID `dev.athas.browser`. Apple requires that the app declares the `http` and `https` schemes (it does), shows a field for entering addresses on launch (it does), and opens links unchanged.
 2. Once Apple approves, the entitlement shows up as a managed capability for `dev.athas.browser` in Certificates, Identifiers & Profiles. Turn it on for the App ID.
 3. Create a **Developer ID** provisioning profile for `dev.athas.browser` that includes it, run `base64 -i Browser.provisionprofile | pbcopy`, and save it as `DEVELOPER_ID_PROVISIONING_PROFILE_BASE64`. The release workflow then builds with passkeys.
-4. For the Mac App Store, create a Mac App Store profile too and archive the `BrowserAppStore` scheme with `BROWSER_PASSKEYS=YES`.
-
-## Mac App Store
-
-The `BrowserAppStore` target builds the same app with the `APP_STORE` flag and without Sparkle, which the store replaces. It isn't automated: archive the `BrowserAppStore` scheme in Xcode and upload it from the Organizer.
 
 ## iCloud sync
 
@@ -73,8 +68,8 @@ record zone per profile. Builds with `BROWSER_ICLOUD=YES` are signed with the `-
 CloudKit alone without them, so other builds just show sync as unavailable.
 
 1. In the Apple Developer portal, create the iCloud container `iCloud.dev.athas.browser` and enable iCloud (CloudKit)
-   and Push Notifications for `dev.athas.browser` and `dev.athas.browser.mobile`.
-2. Regenerate the provisioning profiles (Developer ID, Mac App Store, and iOS App Store) so they include the container.
+   and Push Notifications for `dev.athas.browser`.
+2. Regenerate the Developer ID provisioning profile so it includes the container.
 3. Build or archive with `BROWSER_ICLOUD=YES`, alongside `BROWSER_PASSKEYS=YES` when that entitlement is granted.
 4. Before the first public release, deploy the CloudKit schema from Development to Production in the CloudKit Console
    after running a development build once: the record types are `Bookmark`, `DeviceTabs`, and `Profile`.

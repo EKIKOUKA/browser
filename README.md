@@ -1,17 +1,17 @@
 # Browser
 
-A native macOS browser built with SwiftUI and WebKit, with an iPhone and iPad companion.
+A native macOS browser built with SwiftUI and WebKit.
 
 - Runs Chrome and Safari WebExtensions: add them from the Chrome Web Store with **Add to Browser** in the address
   bar, from a ZIP, CRX, or folder, or from Safari extensions in your apps (Settings ▸ Extensions).
 - Tells sites that turn away unknown browsers that it's Chrome or Firefox (View ▸ Website Compatibility), and opens
   pages that need another engine in another browser (View ▸ Open Page In).
-- Syncs each profile's bookmarks and open tabs through iCloud with your other Macs, iPhone, and iPad, and hands pages
+- Syncs each profile's bookmarks and open tabs through iCloud with your other Macs, and hands pages
   off to them.
 
 ## Requirements
 
-- macOS 26.0 or later; iOS and iPadOS 18.4 or later
+- macOS 26.0 or later
 - Xcode 26 or later
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 
@@ -20,10 +20,10 @@ A native macOS browser built with SwiftUI and WebKit, with an iPhone and iPad co
 ```sh
 xcodegen generate
 xcodebuild -project Browser.xcodeproj -scheme Browser -configuration Debug -derivedDataPath DerivedData build CODE_SIGNING_ALLOWED=NO
-open DerivedData/Build/Products/Debug/Browser.app
+open "DerivedData/Build/Products/Debug/Browser Dev.app"
 ```
 
-The iPhone and iPad app is the `BrowserMobile` scheme. iCloud sync needs a build signed with `BROWSER_ICLOUD=YES`
+iCloud sync needs a build signed with `BROWSER_ICLOUD=YES`
 (see [RELEASING.md](RELEASING.md)); other builds work without it.
 
 ## Contributing

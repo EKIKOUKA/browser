@@ -132,15 +132,21 @@ struct BrowserWindow: View {
         }
         .background(WindowChromeConfigurator(titlebarHeight: windowChromeHeight,
                                              isFullScreen: $isFullScreen,
-                                             onWindowChange: { [browser] in browser.window = $0 },
+                                             onWindowChange: { [browser] window in
+                                                 if let window { browser.window = window }
+                                             },
                                              handleKeyDown: { [weak browser] event in
             guard let browser else { return false }
             return Self.handleBrowserShortcut(event, browser: browser)
+        }, handleNativeClose: { [weak browser] in
+            guard let browser, let event = NSApp.currentEvent else { return false }
+            return BrowserCloseCommand.shared.interceptNativeClose(event, browser: browser)
         }) {
             session?.detach(browser)
             browser.extensions?.didCloseWindow(browser)
             browser.tabs.forEach { $0.releasePage() }
             browser.onTabsChange?()
+            browser.window = nil
         })
         .ignoresSafeArea(.container, edges: .top)
         .tint(accent)
@@ -184,7 +190,7 @@ struct BrowserWindow: View {
         .sheet(isPresented: $browser.isShowingHistory) {
             if let history = browser.history {
                 HistoryView(history: history) { url, inNewTab in
-                    browser.isShowingHistory = false
+                    if !inNewTab { browser.isShowingHistory = false }
                     browser.open(url, inNewTab: inNewTab)
                 }
             }
@@ -375,7 +381,7 @@ struct BrowserWindow: View {
                     : CGPoint(x: min(max(tabFrame.minX, BrowserChrome.edgeInset),
                                      geometry.size.width - TabHoverCard.width - BrowserChrome.edgeInset),
                               y: tabFrame.maxY + 6)
-                TabHoverCard(tab: tab, isActive: tab.id == browser.activeTabID)
+                TabHoverCard(tab: tab, isActive: tab.id == browser.activeTabID, compact: tabLayout == .compact)
                     .offset(x: position.x, y: position.y)
                     .transition(tabLayout == .vertical ? .opacity.combined(with: .offset(x: -3))
                                                        : .opacity.combined(with: .offset(y: -3)))
@@ -433,27 +439,24 @@ struct BrowserWindow: View {
     }
 
     private static func handleBrowserShortcut(_ event: NSEvent, browser: BrowserModel) -> Bool {
-        let modifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
-        guard event.modifierFlags.intersection(modifiers) == .command,
+        guard let key = BrowserCloseCommand.shortcut(event),
               let eventWindow = event.window ?? NSApp.keyWindow else { return false }
 
-        switch event.charactersIgnoringModifiers?.lowercased() {
-        case "w":
+        if key == "w" {
             guard eventWindow === browser.window || eventWindow === browser.activeTab?.webView?.window else {
                 return false
             }
-            if !event.isARepeat { browser.closeActiveTab() }
+            guard NSApp.keyWindow === eventWindow else { return true }
+            BrowserCloseCommand.shared.perform(in: eventWindow, browser: browser, event: event)
             return true
-        case "z":
-            guard eventWindow === browser.window, eventWindow.attachedSheet == nil,
-                  NSApp.modalWindow == nil, browser.canReopenClosedTab,
-                  eventWindow.firstResponder?.undoManager?.canUndo != true,
-                  eventWindow.undoManager?.canUndo != true else { return false }
-            if !event.isARepeat { browser.reopenClosedTab() }
-            return true
-        default:
-            return false
         }
+        guard key == "z",
+              eventWindow === browser.window, eventWindow.attachedSheet == nil,
+              NSApp.modalWindow == nil, browser.canReopenClosedTab,
+              eventWindow.firstResponder?.undoManager?.canUndo != true,
+              eventWindow.undoManager?.canUndo != true else { return false }
+        if !event.isARepeat { browser.reopenClosedTab() }
+        return true
     }
 
     private var compactWindowDragBand: some View {

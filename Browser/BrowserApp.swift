@@ -23,8 +23,9 @@ struct BrowserApp: App {
         let sync = isRunningTests ? nil : CloudSync(directory: StoreFile.applicationSupportDirectory,
                                                     deviceName: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac",
                                                     platform: "Mac")
-        _profiles = State(initialValue: ProfileStore(session: session,
-                                                     services: isRunningTests ? .inMemory : .live, sync: sync))
+        let profiles = ProfileStore(session: session, services: isRunningTests ? .inMemory : .live, sync: sync)
+        _profiles = State(initialValue: profiles)
+        BrowserCloseCommand.shared.install(profiles: profiles)
     }
 
     var body: some Scene {
@@ -53,6 +54,7 @@ struct BrowserApp: App {
         // One window per profile, which a second request brings to the front.
         WindowGroup("Bookmarks", id: Self.bookmarksWindowID, for: UUID.self) { $profileID in
             ManageBookmarksWindow(profiles: profiles, profileID: profileID ?? profiles.defaultProfileID)
+                .background(AuxiliaryWindowMarker())
         }
         .handlesExternalEvents(matching: [])
         .restorationBehavior(.disabled)
@@ -60,6 +62,7 @@ struct BrowserApp: App {
 
         Settings {
             SettingsView(profiles: profiles, passkeys: .shared, updater: .shared)
+                .background(AuxiliaryWindowMarker())
         }
     }
 }
@@ -150,15 +153,6 @@ private struct BrowserCommands: Commands {
             .keyboardShortcut("n", modifiers: [.command, .shift])
             Button("New Tab") { browser?.addTab() }
                 .keyboardShortcut("t", modifiers: .command)
-            Button("Reopen Closed Tab") { browser?.reopenClosedTab() }
-            Button(browser == nil ? "Close Window" : "Close Tab") {
-                if let browser {
-                    browser.closeActiveTab()
-                } else {
-                    NSApp.keyWindow?.performClose(nil)
-                }
-            }
-            .keyboardShortcut("w", modifiers: .command)
         }
         CommandGroup(replacing: .importExport) {
             Button("Import From Browser…") { browser?.isShowingImport = true }
