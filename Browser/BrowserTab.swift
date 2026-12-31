@@ -33,10 +33,19 @@ final class BrowserTab: Identifiable {
     private(set) var url: URL?
     private(set) var pageTitle = ""
     private(set) var isLoading = false
-    private(set) var estimatedProgress = 0.0
+    private var webPage: WebPage?
+    private var lastEstimatedProgress = 0.0
+
+    var estimatedProgress: Double {
+        webPage?.estimatedProgress ?? lastEstimatedProgress
+    }
     private(set) var canGoBack = false
     private(set) var canGoForward = false
-    private(set) var hasOnlySecureContent = false
+    private var lastHasOnlySecureContent = false
+
+    var hasOnlySecureContent: Bool {
+        webPage?.hasOnlySecureContent ?? lastHasOnlySecureContent
+    }
     private(set) var backList: [WKBackForwardListItem] = []
     private(set) var forwardList: [WKBackForwardListItem] = []
     /// Why the page couldn't load, shown in place of it until another page loads.
@@ -48,11 +57,6 @@ final class BrowserTab: Identifiable {
     /// Whether the page has a password field, so saved passwords for its site can be offered.
     var hasPasswordFields = false
 
-    var isFindBarVisible = false
-    var findText = ""
-    /// Whether the last search found nothing, shown in the find bar.
-    private(set) var findHasNoMatches = false
-    @ObservationIgnored private var findTask: Task<Void, Never>?
     /// The page last added to history, so its title follows the page's and a reload isn't another visit.
     @ObservationIgnored private var historyVisit: (id: UUID?, url: URL)?
 
@@ -61,15 +65,17 @@ final class BrowserTab: Identifiable {
     @ObservationIgnored private var faviconTask: Task<Void, Never>?
     /// The history and scroll position a suspended tab brings back when it's restored.
     @ObservationIgnored private var suspendedState: Any?
+    private var pendingRegistration: Task<Void, Never>?
+    @ObservationIgnored private var pendingRequest: URLRequest?
     private var faviconHost: String?
     /// Panels the page is waiting to show until the tab is selected.
     @ObservationIgnored private var selectionWaiters: [CheckedContinuation<Bool, Never>] = []
 
     /// Pass the configuration WebKit provides when a page opens a window, so the new page keeps its opener.
-    init(configuration: WKWebViewConfiguration = BrowserTab.makeConfiguration()) {
+    init(configuration: WKWebViewConfiguration = BrowserTab.makeConfiguration(), suppliedByWebKit: Bool = false) {
         pageDelegate.tab = self
         extensionTab.tab = self
-        install(BrowserWebView(frame: .zero, configuration: configuration))
+        install(configuration, suppliedByWebKit: suppliedByWebKit)
     }
 
     /// A suspended tab for a page's saved history, such as a duplicated or reopened tab, which loads when it's selected.
@@ -88,7 +94,7 @@ final class BrowserTab: Identifiable {
     }
 
     var isSuspended: Bool {
-        webView == nil
+        webView == nil && pendingRegistration == nil
     }
 
     /// The tab's history and scroll position, whether or not it's suspended.
@@ -96,19 +102,28 @@ final class BrowserTab: Identifiable {
         webView?.interactionState ?? suspendedState
     }
 
-    /// Restoring keeps the suspended page's state until the new web view reports its own, which it only does
-    /// once the page starts loading, so the tab's title and address don't flash blank.
-    private func install(_ webView: WKWebView, isRestoring: Bool = false) {
-        (webView as? BrowserWebView)?.tab = self
+    // WebKit-created popups and extension pages require the exact configuration
+    // supplied by WebKit, including opener and extension-specific state.
+    private func install(_ configuration: WKWebViewConfiguration, suppliedByWebKit: Bool,
+                         isRestoring: Bool = false) {
+        let webView: WKWebView
+        if !suppliedByWebKit, let host = HostedWebPage.make(configuration) {
+            webPage = host.page
+            webView = host.view
+            host.root.frame = contentView.bounds
+            contentView.addSubview(host.root)
+        } else {
+            webView = WKWebView(frame: contentView.bounds, configuration: configuration)
+            webView.autoresizingMask = [.width, .height]
+            contentView.addSubview(webView)
+        }
         webView.isInspectable = true
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.allowsLinkPreview = true
-        webView.frame = contentView.bounds
-        webView.autoresizingMask = [.width, .height]
-        contentView.addSubview(webView)
         webView.navigationDelegate = pageDelegate
         webView.uiDelegate = pageDelegate
+        if webPage == nil { pageDelegate.installRefreshControl(on: webView) }
         self.webView = webView
 
         let options: NSKeyValueObservingOptions = isRestoring ? [] : .initial
@@ -132,25 +147,33 @@ final class BrowserTab: Identifiable {
             tab.isLoading = webView.isLoading
             tab.browser?.extensions?.tabDidChange(tab, .loading)
             if didFinish {
+                #if ATHAS_NATIVE_PULL_TO_REFRESH
+                if #available(macOS 27.0, *), let refresh = webView.refreshController, refresh.isRefreshing {
+                    refresh.endRefreshing()
+                }
+                #endif
                 tab.updateFavicon()
             }
         }
-        observe(webView, \.estimatedProgress, options) { $0.estimatedProgress = $1.estimatedProgress }
+        if webPage == nil {
+            observe(webView, \.estimatedProgress, options) { $0.lastEstimatedProgress = $1.estimatedProgress }
+            observe(webView, \.hasOnlySecureContent, options) { $0.lastHasOnlySecureContent = $1.hasOnlySecureContent }
+        }
         observe(webView, \.canGoBack, options) { $0.canGoBack = $1.canGoBack }
         observe(webView, \.canGoForward, options) { $0.canGoForward = $1.canGoForward }
-        observe(webView, \.hasOnlySecureContent, options) { $0.hasOnlySecureContent = $1.hasOnlySecureContent }
-        observe(webView, \.fullscreenState, []) { tab, webView in
-            guard webView.fullscreenState == .notInFullscreen else { return }
-            DispatchQueue.main.async { [weak tab, weak webView] in
-                guard let tab, let webView, tab.webView === webView,
-                      webView.fullscreenState == .notInFullscreen,
-                      webView.superview !== tab.contentView else { return }
-                // WebKit temporarily moves the page into a separate window for fullscreen.
-                // Reattach the existing page if the fullscreen transition left it detached.
-                tab.contentView.subviews.forEach { $0.removeFromSuperview() }
-                webView.frame = tab.contentView.bounds
-                webView.autoresizingMask = [.width, .height]
-                tab.contentView.addSubview(webView)
+        // The SwiftUI adapter and WebKit restore the hosted view and its constraints
+        // together. Only the standalone view needs the detached-view fallback.
+        if webPage == nil {
+            observe(webView, \.fullscreenState, []) { tab, webView in
+                guard webView.fullscreenState == .notInFullscreen else { return }
+                DispatchQueue.main.async { [weak tab, weak webView] in
+                    guard let tab, let webView, tab.webView === webView,
+                          webView.fullscreenState == .notInFullscreen,
+                          webView.superview == nil else { return }
+                    webView.frame = tab.contentView.bounds
+                    webView.autoresizingMask = [.width, .height]
+                    tab.contentView.addSubview(webView)
+                }
             }
         }
     }
@@ -166,18 +189,30 @@ final class BrowserTab: Identifiable {
     func releasePage() {
         stopWaitingForSelection()
         faviconTask?.cancel()
-        findTask?.cancel()
+        pendingRegistration?.cancel()
+        pendingRegistration = nil
+        pendingRequest = nil
         guard let webView else { return }
 
         observations.forEach { $0.invalidate() }
         observations.removeAll()
+        // AppKit can resize the detached bar during delayed NSTextFinder teardown.
+        if let container = webView.superview as? NSTextFinderBarContainer,
+           let bar = container.findBarView {
+            performFind(.hideFindInterface)
+            bar.translatesAutoresizingMaskIntoConstraints = true
+        }
+        lastEstimatedProgress = estimatedProgress
+        lastHasOnlySecureContent = hasOnlySecureContent
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         webView.closeAllMediaPresentations(completionHandler: nil)
-        webView.stopLoading()
+        stopLoading()
         webView.isInspectable = false
         webView.removeFromSuperview()
+        contentView.subviews.removeAll()
+        webPage = nil
         self.webView = nil
         isLoading = false
     }
@@ -186,15 +221,29 @@ final class BrowserTab: Identifiable {
     /// A pop-up gets a fresh configuration too, since its tie to the opener can't be restored.
     func restore() {
         guard isSuspended else { return }
+        // WebKit looks up the cached DNR list when a new content controller joins.
+        // Waiting only at navigation policy time misses that lookup on the first tab.
+        if let extensions = browser?.extensions, extensions.isRegistering {
+            pendingRegistration = Task { [weak self] in
+                await extensions.waitForRegistration()
+                guard let self, !Task.isCancelled else { return }
+                pendingRegistration = nil
+                restore()
+            }
+            return
+        }
         let extensionConfiguration = url.flatMap { browser?.extensions?.pageConfiguration(for: $0) }
         let configuration = extensionConfiguration ?? browser?.makeConfiguration() ?? Self.makeConfiguration()
-        let webView = BrowserWebView(frame: .zero, configuration: configuration)
-        install(webView, isRestoring: true)
-        webView.customUserAgent = browser?.compatibility.userAgent(for: url)
-        if let suspendedState {
+        install(configuration, suppliedByWebKit: extensionConfiguration != nil, isRestoring: true)
+        guard let webView else { return }
+        customUserAgent = browser?.compatibility.userAgent(for: url)
+        if let request = pendingRequest {
+            pendingRequest = nil
+            loadRequest(request)
+        } else if let suspendedState {
             webView.interactionState = suspendedState
         } else if let url {
-            Self.load(url, in: webView)
+            load(url, in: webView)
         }
         suspendedState = nil
     }
@@ -204,9 +253,7 @@ final class BrowserTab: Identifiable {
     /// has no cheap way to ask; their history still restores.
     var canSuspend: Bool {
         guard let webView, !isNewTab, !isLoading, loadError == nil, selectionWaiters.isEmpty else { return false }
-        #if DEBUG || !APP_STORE
         if WebInspector.isOpen(for: webView) { return false }
-        #endif
         return webView.cameraCaptureState == .none && webView.microphoneCaptureState == .none
     }
 
@@ -257,21 +304,17 @@ final class BrowserTab: Identifiable {
             ?? "\(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).0"
         configuration.applicationNameForUserAgent = "Version/\(safariVersion) Safari/605.1.15"
         configuration.preferences.isElementFullscreenEnabled = true
-        #if !APP_STORE
         // macOS WebKit exposes this preference only through its private Cocoa API.
         let pictureInPictureSetter = NSSelectorFromString("_setAllowsPictureInPictureMediaPlayback:")
         if configuration.preferences.responds(to: pictureInPictureSetter) {
             configuration.preferences.setValue(true, forKey: "allowsPictureInPictureMediaPlayback")
         }
-        #endif
         configuration.preferences.isTextInteractionEnabled = true
         if UserDefaults.standard.bool(forKey: PlaybackPreferences.blocksVideoAutoplayKey) {
             configuration.mediaTypesRequiringUserActionForPlayback = .video
         }
         WebAuthnShim.install(in: configuration.userContentController, isEntitled: Passkeys.shared.isEntitled)
-        #if DEBUG || !APP_STORE
         WebInspector.enableDeveloperExtras(in: configuration)
-        #endif
         return configuration
     }
 
@@ -334,7 +377,13 @@ final class BrowserTab: Identifiable {
         isNewTab = false
         restore()
         pageDelegate.isLoadingFromBrowser = true
-        if let webView { Self.load(url, in: webView) }
+        if pendingRegistration != nil {
+            suspendedState = nil
+            pendingRequest = nil
+            self.url = url
+        } else if let webView {
+            load(url, in: webView)
+        }
     }
 
     /// Records a crash of the page's web process, and tells whether it crashed again soon after the last one, in which
@@ -347,39 +396,95 @@ final class BrowserTab: Identifiable {
     @ObservationIgnored private var recentCrashes: [ContinuousClock.Instant] = []
 
     /// A local file, such as an HTML file opened from the Finder, may only read itself.
-    private static func load(_ url: URL, in webView: WKWebView) {
+    private func load(_ url: URL, in webView: WKWebView) {
         // A site told it's in another browser is told so from the first request.
-        webView.customUserAgent = (webView as? BrowserWebView)?.tab?.browser?.compatibility.userAgent(for: url)
+        customUserAgent = browser?.compatibility.userAgent(for: url)
         if url.isFileURL {
             webView.loadFileURL(url, allowingReadAccessTo: url)
         } else {
-            webView.load(URLRequest(url: url))
+            loadRequest(URLRequest(url: url))
+        }
+    }
+
+    func loadRequest(_ request: URLRequest) {
+        if pendingRegistration != nil {
+            pendingRequest = request
+            url = request.url
+        } else if let webPage {
+            webPage.load(request)
+        } else {
+            webView?.load(request)
         }
     }
 
     func reload() {
         if loadError != nil {
             retry()
-        } else if let webView {
+        } else if webView != nil {
             pageDelegate.isLoadingFromBrowser = true
-            webView.reload()
+            reloadPage()
         } else {
             restore()
+        }
+    }
+
+    func reloadPage(fromOrigin: Bool = false) {
+        if let webPage {
+            webPage.reload(fromOrigin: fromOrigin)
+        } else if fromOrigin {
+            webView?.reloadFromOrigin()
+        } else {
+            webView?.reload()
+        }
+    }
+
+    func stopLoading() {
+        if let webPage {
+            webPage.stopLoading()
+        } else {
+            webView?.stopLoading()
+        }
+    }
+
+    var customUserAgent: String? {
+        get {
+            if let webPage { return webPage.customUserAgent }
+            return webView?.customUserAgent
+        }
+        set {
+            if let webPage {
+                webPage.customUserAgent = newValue
+            } else {
+                webView?.customUserAgent = newValue
+            }
         }
     }
 
     func goBack() {
         if loadError != nil, loadErrorCoversPreviousPage {
             clearLoadError()
+        } else if let webPage {
+            if let item = webPage.backForwardList.backList.last {
+                webPage.load(item)
+            }
         } else {
             webView?.goBack()
+        }
+    }
+
+    func goForward() {
+        if let webPage {
+            if let item = webPage.backForwardList.forwardList.first {
+                webPage.load(item)
+            }
+        } else {
+            webView?.goForward()
         }
     }
 
     /// A page has started to show in the tab: it gets its site's zoom, and joins history.
     func didCommitNavigation() {
         clearLoadError()
-        findHasNoMatches = false
         hasPasswordFields = false
         applyZoom()
         recordVisit()
@@ -422,44 +527,13 @@ final class BrowserTab: Identifiable {
         browser?.zoomLevels.setLevel(level, for: host)
     }
 
-    // MARK: Find
-
-    /// Searches from the start of the current match, so typing more of a word keeps the match it's on.
-    func findAsYouType() {
-        findTask?.cancel()
-        guard let webView, !findText.isEmpty else {
-            findHasNoMatches = false
-            return
-        }
-        findTask = Task { [weak self] in
-            let script = "(() => { const selection = getSelection(); if (selection.rangeCount) selection.collapseToStart(); })()"
-            _ = try? await webView.evaluateJavaScript(script, contentWorld: .defaultClient)
-            guard !Task.isCancelled else { return }
-            await self?.runFind(backwards: false)
-        }
-    }
-
-    func find(backwards: Bool = false) {
-        findTask?.cancel()
-        findTask = Task { [weak self] in await self?.runFind(backwards: backwards) }
-    }
-
-    /// WebKit selects and highlights the match it finds, wrapping around the page.
-    private func runFind(backwards: Bool) async {
-        guard let webView, !findText.isEmpty else { return }
-        let text = findText
-        let configuration = WKFindConfiguration()
-        configuration.backwards = backwards
-        configuration.caseSensitive = false
-        configuration.wraps = true
-        let result = try? await webView.find(text, configuration: configuration)
-        guard !Task.isCancelled, findText == text else { return }
-        findHasNoMatches = result?.matchFound != true
-    }
-
-    func selectedText() async -> String? {
-        guard let webView else { return nil }
-        return try? await webView.evaluateJavaScript("getSelection().toString()", contentWorld: .defaultClient) as? String
+    func performFind(_ action: NSTextFinder.Action) {
+        // SwiftUI can replace the adapter when it attaches to a window.
+        guard let findResponder = webView?.superview,
+              findResponder.responds(to: #selector(NSTextView.performFindPanelAction(_:))) else { return }
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        NSApp.sendAction(#selector(NSTextView.performFindPanelAction(_:)), to: findResponder, from: item)
     }
 
     /// Gives the page keyboard focus.
@@ -483,18 +557,19 @@ final class BrowserTab: Identifiable {
 
     /// Loads the address that failed again, keeping the error up until a page loads.
     func retry() {
-        guard let webView else { return }
+        guard webView != nil else { return }
         pageDelegate.isLoadingFromBrowser = true
         if let url = loadError?.url {
-            webView.load(URLRequest(url: url))
+            loadRequest(URLRequest(url: url))
         } else {
-            webView.reload()
+            reloadPage()
         }
     }
 
     /// Captures the visible page for hover cards. Only a web view that's on screen has anything to capture.
     func captureThumbnail(afterScreenUpdates: Bool = true) {
         guard !isNewTab, let webView, webView.window != nil,
+              webView.fullscreenState == .notInFullscreen,
               webView.bounds.width > 0, webView.bounds.height > 0 else { return }
         let configuration = WKSnapshotConfiguration()
         configuration.rect = webView.bounds
@@ -546,8 +621,6 @@ final class BrowserTab: Identifiable {
     }
 }
 
-/// Shows one of several page views, such as the active tab's, inside a view this app owns.
-/// Swapping the subview never reloads the page, and AppKit guarantees a view has only one superview.
 struct PageHost: NSViewRepresentable {
     let content: NSView
 
@@ -561,8 +634,49 @@ struct PageHost: NSViewRepresentable {
 }
 
 final class PageHostView: NSView {
+    private var monitor: Any?
+    private(set) var isScrolling = false
+    weak var pendingRefresh: PageDelegate?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        #if ATHAS_NATIVE_PULL_TO_REFRESH
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        finishScroll(cancelled: true)
+        guard #available(macOS 27.0, *), window != nil else { return }
+        // AppKit can fire the action before release. Observe only the phase,
+        // leaving distance, indicator and rubber banding entirely to WebKit.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, event.window === self.window, event.momentumPhase.isEmpty else { return }
+                if event.phase.contains(.began) {
+                    self.finishScroll(cancelled: true)
+                    self.isScrolling = self.bounds.contains(self.convert(event.locationInWindow, from: nil))
+                } else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+                    self.finishScroll(cancelled: event.phase.contains(.cancelled))
+                }
+            }
+            return event
+        }
+        #endif
+    }
+
+    private func finishScroll(cancelled: Bool) {
+        isScrolling = false
+        let delegate = pendingRefresh
+        pendingRefresh = nil
+        #if ATHAS_NATIVE_PULL_TO_REFRESH
+        if #available(macOS 27.0, *), let delegate {
+            if cancelled { delegate.tab?.webView?.refreshController?.endRefreshing() }
+            else { delegate.pullToRefresh() }
+        }
+        #endif
+    }
+
     func show(_ content: NSView) {
         guard content.superview !== self else { return }
+        finishScroll(cancelled: true)
         subviews.forEach { $0.removeFromSuperview() }
         content.frame = bounds
         content.autoresizingMask = [.width, .height]
@@ -573,4 +687,198 @@ final class PageHostView: NSView {
 enum PlaybackPreferences {
     // Preserve the existing autoplay toggle when expanding it to all sites.
     static let blocksVideoAutoplayKey = "blocksYouTubeAutoplay"
+}
+
+/// Each tab keeps its own SwiftUI host so switching tabs preserves the page and its navigator.
+private struct HostedWebPage: View {
+    let page: WebPage
+    @State private var searching = false
+
+    var body: some View {
+        WebView(page)
+            .webViewBackForwardNavigationGestures(.enabled)
+            .webViewMagnificationGestures(.enabled)
+            .webViewElementFullscreenBehavior(.enabled)
+            .findNavigator(isPresented: $searching)
+    }
+
+    @MainActor
+    static func make(_ source: WKWebViewConfiguration) -> (root: NSView, view: WKWebView, page: WebPage)? {
+        var config = WebPage.Configuration()
+        config.websiteDataStore = source.websiteDataStore
+        config.userContentController = source.userContentController
+        config.webExtensionController = source.webExtensionController
+        config.applicationNameForUserAgent = source.applicationNameForUserAgent
+        let page = WebPage(configuration: config)
+        let root = PageHostingView(rootView: HostedWebPage(page: page))
+        root.sizingOptions = []
+        root.autoresizingMask = [.width, .height]
+        root.layoutSubtreeIfNeeded()
+
+        // SwiftUI does not expose the backing view. Reuse it for WKDownload,
+        // extension tabs and interactionState. Fall back if the hierarchy changes.
+        func backingView(_ view: NSView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews {
+                if let web = backingView(child) { return web }
+            }
+            return nil
+        }
+        guard let web = backingView(root), let responder = web.superview,
+              responder.responds(to: #selector(NSTextView.performFindPanelAction(_:))) else { return nil }
+        root.web = web
+        root.adapter = responder
+        root.observeFullscreen(of: web)
+        web.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(root, selector: #selector(PageHostingView.pageResized),
+                                               name: NSView.frameDidChangeNotification, object: web)
+        let preferences = web.configuration.preferences
+        if source.mediaTypesRequiringUserActionForPlayback.contains(.video) {
+            guard preferences.responds(to: NSSelectorFromString("_setRequiresUserGestureForVideoPlayback:")) else { return nil }
+            preferences.setValue(true, forKey: "requiresUserGestureForVideoPlayback")
+        }
+        if preferences.responds(to: NSSelectorFromString("_setAllowsPictureInPictureMediaPlayback:")) {
+            preferences.setValue(true, forKey: "allowsPictureInPictureMediaPlayback")
+        }
+        WebInspector.enableDeveloperExtras(in: web.configuration)
+        return (root, web, page)
+    }
+}
+
+private final class PageHostingView: NSHostingView<HostedWebPage> {
+    weak var web: WKWebView?
+    weak var adapter: NSView?
+
+    private var fullscreenObservation: NSKeyValueObservation?
+    private var inlineConstraints: [NSLayoutConstraint] = []
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey),
+                                                   name: NSWindow.didBecomeKeyNotification, object: window)
+        }
+    }
+
+    @objc private func windowBecameKey() {
+        reattachAfterFullscreen()
+    }
+
+    func observeFullscreen(of web: WKWebView) {
+        fullscreenObservation = web.observe(\.fullscreenState) { [weak self] web, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                
+                switch web.fullscreenState {
+                    case .enteringFullscreen:
+                        if let adapter = self.adapter, web.superview === adapter {
+                            self.inlineConstraints = adapter.constraints.filter { $0.firstItem === web || $0.secondItem === web }
+                        }
+                    case .inFullscreen:
+                        DispatchQueue.main.async { [weak self] in self?.restoreFullscreenViewport() }
+                    case .notInFullscreen:
+                        // Give WebKit time to finish its own transition before recovering an orphaned view.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
+                            self?.reattachAfterFullscreen()
+                        }
+                    default:
+                        break
+                }
+            }
+        }
+    }
+
+    private func restoreFullscreenViewport() {
+        guard let web, web.fullscreenState == .inFullscreen,
+              let fullscreenWindow = web.window, fullscreenWindow !== window,
+              let clip = web.superview, web.bounds.isEmpty, !clip.bounds.isEmpty else { return }
+        web.frame = clip.bounds
+    }
+
+    private func reattachAfterFullscreen() {
+        guard let web, let adapter, adapter.isDescendant(of: self), adapter.window != nil,
+              web.fullscreenState == .notInFullscreen, web.superview == nil,
+              !inlineConstraints.isEmpty else { return }
+        web.frame = adapter.bounds
+        adapter.addSubview(web, positioned: .below, relativeTo: nil)
+        NSLayoutConstraint.activate(inlineConstraints)
+        pageResized()
+    }
+
+    // WebKit sizes its dock directly. Reserve the same space in SwiftUI's constraints
+    // so a subsequent layout pass does not expand the page over the Inspector.
+    private var inspectorInsets: [NSLayoutConstraint: (original: CGFloat, applied: CGFloat)] = [:]
+
+    @objc func pageResized() {
+        guard let web, let parent = web.superview, parent.isDescendant(of: self),
+              parent is NSTextFinderBarContainer else { return }
+        adapter = parent
+        let dock = WebInspector.dockedView(for: web)
+        guard dock != nil || !inspectorInsets.isEmpty else { return }
+
+        // WebKit's autoresizing mask identifies the dock side even while the
+        // parent and the dock are temporarily different widths during resizing.
+        let isBottom = dock?.autoresizingMask.contains(.width) == true
+        let isLeft = dock?.autoresizingMask.contains(.maxXMargin) == true
+        let bottom = isBottom ? dock?.frame.height ?? 0 : 0
+        let side = isBottom ? 0 : dock?.frame.width ?? 0
+
+        let previous = inspectorInsets
+        inspectorInsets.removeAll(keepingCapacity: true)
+        for edge in parent.constraints where edge.firstItem === web && edge.secondItem === parent {
+            let inset: CGFloat
+            switch edge.firstAttribute {
+            case .width: inset = -side
+            case .leading, .left: inset = isLeft ? side : 0
+            case .bottom, .height: inset = -bottom
+            default: continue
+            }
+            let old = previous[edge]
+            // The adapter can rewrite its own constant when showing or hiding
+            // its find bar. Apply the inset to that new baseline when it does.
+            let original = old?.applied == edge.constant ? old?.original ?? edge.constant : edge.constant
+            let applied = original + inset
+            if inset != 0 { inspectorInsets[edge] = (original, applied) }
+            if edge.constant != applied { edge.constant = applied }
+        }
+        for (edge, value) in previous where !parent.constraints.contains(edge) && edge.constant == value.applied {
+            edge.constant = value.original
+        }
+    }
+
+    private let findBackground = NSView()
+
+    override func layout() {
+        pageResized()
+        super.layout()
+        // SwiftUI can clear the backing view's refresh controller during layout.
+        if let web, let delegate = web.uiDelegate as? PageDelegate {
+            delegate.installRefreshControl(on: web)
+        }
+        pageResized()
+        guard let adapter, web?.superview === adapter,
+              let container = adapter as? NSTextFinderBarContainer, container.isFindBarVisible,
+              let bar = container.findBarView, bar.superview === adapter else {
+            findBackground.removeFromSuperview()
+            return
+        }
+        if findBackground.superview !== adapter {
+            findBackground.wantsLayer = true
+            findBackground.layer?.backgroundColor = NSColor.white.cgColor
+            adapter.addSubview(findBackground, positioned: .below, relativeTo: bar)
+        }
+        findBackground.frame = NSRect(x: 0, y: bar.frame.minY, width: adapter.bounds.width, height: bar.frame.height)
+        let edges = adapter.constraints.filter {
+            $0.firstItem === bar && $0.secondItem === adapter &&
+            $0.firstAttribute == $0.secondAttribute &&
+            [.leading, .width, .trailing].contains($0.firstAttribute)
+        }
+        guard edges.count == 3 else { return }
+        let inset = max(0, (adapter.bounds.width - 960) / 2)
+        for edge in edges {
+            let value = edge.firstAttribute == .width ? -2 * inset : (edge.firstAttribute == .leading ? inset : -inset)
+            if edge.constant != value { edge.constant = value }
+        }
+    }
 }

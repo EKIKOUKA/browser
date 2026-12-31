@@ -71,8 +71,8 @@ final class WebExtensionTab: NSObject, WKWebExtensionTab {
 
     func reload(fromOrigin: Bool, for context: WKWebExtensionContext,
                 completionHandler: @escaping ((any Error)?) -> Void) {
-        if fromOrigin, let webView = tab?.webView {
-            webView.reloadFromOrigin()
+        if fromOrigin, tab?.webView != nil {
+            tab?.reloadPage(fromOrigin: true)
         } else {
             tab?.reload()
         }
@@ -443,9 +443,4 @@ enum WebExtensionPrompts {
         }
         return alert.runModal()
     }
-}
-
-/// Gives page navigation access to the owning tab without retaining it.
-final class BrowserWebView: WKWebView {
-    weak var tab: BrowserTab?
 }

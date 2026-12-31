@@ -138,25 +138,65 @@ enum ExtensionCompatibility: Sendable {
         };
       };
 
+      // Persist only exact WebKit rejections. Never replay a session rule, its
+      // permissions or its tab IDs from an earlier browser process.
+      // Key order may differ after WebKit serializes a rule. Array order is significant.
+      const ruleKey = rule => JSON.stringify(rule, (_, value) =>
+        value && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+      const cacheKey = "__athasRejectedDNR_v1";
+      const cacheVersion = "__ATHAS_WEBKIT_BUILD__";
+      const rejectionKind = message => /regexFilter.*not a supported regular expression/i.test(message)
+        ? "regexFilter is not a supported regular expression" : "resourceTypes invalid";
+      const rejectionCache = async () => {
+        const storage = globalThis.browser?.storage?.local;
+        const rejected = new Map();
+        try {
+          const entry = (await storage.get(cacheKey))[cacheKey];
+          if (entry?.version === cacheVersion && Array.isArray(entry.rules)) {
+            for (const [rule, reason] of entry.rules.slice(-24)) {
+              if (typeof rule === "string" && typeof reason === "string") rejected.set(rule, reason);
+            }
+          }
+        } catch {}
+        return { storage, rejected };
+      };
+      let cache;
       const adaptAdGuardSessionRules = (updateSessionRules) => {
         const updateCompatibleRules = async (update) => {
           const started = performance.now();
           let addRules = update?.addRules;
+          if (!Array.isArray(addRules) || !addRules.length) return updateSessionRules(update);
+          const { storage, rejected } = await (cache ??= rejectionCache());
+          const pending = [];
+          addRules = addRules.filter(rule => {
+            if (rule?.action?.type !== "redirect" && rule?.id !== 5) return true;
+            const reason = rejected.get(ruleKey(rule));
+            return !reason || !isUnsupportedAdGuardRule(rule, reason);
+          });
+          const hits = update.addRules.length - addRules.length;
           let omitted = 0;
           for (;;) {
             const attemptStarted = performance.now();
             try {
               const result = await updateSessionRules({ ...update, addRules });
-              if (omitted) console.warn("AdGuard omitted unsupported rules: " + omitted);
+              if (pending.length) {
+                for (const [key, reason] of pending) rejected.set(key, reason);
+                const rules = [...rejected].slice(-24);
+                try { await storage.set({ [cacheKey]: { version: cacheVersion, rules } }); } catch {}
+              }
+              if (omitted + hits) console.warn("AdGuard omitted unsupported rules: " + (omitted + hits));
               const finished = performance.now();
               globalThis.__athasAdGuardTrace?.("session rules applied in " + Math.round(finished - started) +
-                " ms; final WebKit call " + Math.round(finished - attemptStarted) + " ms; retries " + omitted);
+                " ms; final WebKit call " + Math.round(finished - attemptStarted) + " ms; retries " + omitted + "; cached " + hits + "; submitted " + addRules.length);
               return result;
             } catch (error) {
               const message = String(error);
               const index = /rule at index ([0-9]+)/i.exec(message)?.[1];
               const rule = index === undefined ? undefined : addRules?.[Number(index)];
               if (omitted >= 24 || !isUnsupportedAdGuardRule(rule, message)) throw error;
+              globalThis.__athasAdGuardTrace?.("rejected id " + rule.id + ": " + rejectionKind(message));
+              pending.push([ruleKey(rule), rejectionKind(message)]);
               addRules = addRules.filter((_, ruleIndex) => ruleIndex !== Number(index));
               omitted += 1;
             }
@@ -208,6 +248,31 @@ enum ExtensionCompatibility: Sendable {
             typeof target.getEnabledRulesets === "function") {
           stubs.updateEnabledRulesets = adaptAdGuardEnabledRulesets(
             target.updateEnabledRulesets.bind(target), target.getEnabledRulesets.bind(target));
+        }
+        if (isAdGuard && readsStaticRuleStatus && typeof target.updateDynamicRules === "function" &&
+            typeof target.getDynamicRules === "function") {
+          const apply = target.updateDynamicRules.bind(target);
+          const read = target.getDynamicRules.bind(target);
+          stubs.updateDynamicRules = (update, ...args) => {
+            const { addRules, removeRuleIds } = update ?? {};
+            if (args.length || !Array.isArray(addRules) || !Array.isArray(removeRuleIds) ||
+                Object.keys(update).length !== 2 || addRules.length !== removeRuleIds.length ||
+                new Set(removeRuleIds).size !== removeRuleIds.length) return apply(update, ...args);
+            return (async () => {
+              try {
+                const current = await read();
+                const byID = new Map(current.map(rule => [rule.id, rule]));
+                const ids = new Set(removeRuleIds);
+                if (current.length === ids.size && new Set(addRules.map(r => r.id)).size === ids.size &&
+                    addRules.every(r => ids.has(r.id) && byID.has(r.id) &&
+                      ruleKey(r) === ruleKey(byID.get(r.id)))) {
+                  globalThis.__athasAdGuardTrace?.("skipped unchanged dynamic rules: " + ids.size);
+                  return;
+                }
+              } catch {}
+              return apply(update);
+            })();
+          };
         }
         if (isAdGuard && readsStaticRuleStatus && typeof target.updateSessionRules === "function") {
           stubs.updateSessionRules = adaptAdGuardSessionRules(target.updateSessionRules.bind(target));
@@ -286,7 +351,11 @@ enum ExtensionCompatibility: Sendable {
               var manifest = try JSONSerialization.jsonObject(with: data, options: [.json5Allowed]) as? [String: Any]
         else { throw PatchError.missingManifest }
         let scriptURL = directory.appending(path: scriptName)
-        var source = script
+        let webKit = Bundle(identifier: "com.apple.WebKit")?.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let version = manifest["version"] as? String ?? ""
+        let versions = [ProcessInfo.processInfo.operatingSystemVersionString, webKit ?? "", version]
+        let build = Data(versions.joined(separator: "-").utf8).base64EncodedString()
+        var source = script.replacingOccurrences(of: "__ATHAS_WEBKIT_BUILD__", with: build)
         #if DEBUG
         source += #"""
 

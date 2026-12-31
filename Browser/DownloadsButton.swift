@@ -19,12 +19,14 @@ struct DownloadsButton: View {
                         .animation(.easeOut(duration: 0.2), value: downloads.progress)
                 }
                 Image(systemName: downloads.isDownloading ? "arrow.down" : "arrow.down.circle")
-                    .font(.system(size: downloads.isDownloading ? 8.5 : 14, weight: .semibold))
+                    .font(.system(size: downloads.isDownloading ? 9 : 16, weight: .medium))
                     .symbolEffect(.bounce, value: downloads.items.count)
             }
             .frame(width: 17, height: 17)
+            .frame(width: 34, height: 30)
+            .contentShape(Capsule())
         }
-        .buttonStyle(ChromeIconButtonStyle(size: 30))
+        .buttonStyle(.plain)
         .help("Downloads")
         .accessibilityLabel("Downloads")
         .accessibilityValue(downloads.isDownloading ? Text(downloads.progress, format: .percent.precision(.fractionLength(0)))

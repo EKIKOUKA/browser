@@ -36,6 +36,7 @@ struct BrowserApp: App {
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified)
         // The session store reopens the windows with their tabs, so the system doesn't reopen them too.
         .restorationBehavior(.disabled)
         .commands {
@@ -48,6 +49,7 @@ struct BrowserApp: App {
                 .frame(minWidth: 680, minHeight: 440)
         }
         .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified)
         .handlesExternalEvents(matching: [])
         .restorationBehavior(.disabled)
 
@@ -61,7 +63,7 @@ struct BrowserApp: App {
         .defaultSize(width: 720, height: 520)
 
         Settings {
-            SettingsView(profiles: profiles, passkeys: .shared, updater: .shared)
+            SettingsView(profiles: profiles, passkeys: .shared, updater: .shared, downloads: downloads)
                 .background(AuxiliaryWindowMarker())
         }
     }
@@ -163,8 +165,9 @@ private struct BrowserCommands: Commands {
                 .keyboardShortcut("p", modifiers: .command)
                 .disabled(pageTab?.webView == nil)
         }
-        CommandGroup(replacing: .textEditing) {
-            Menu("Find") {
+        TextEditingCommands()
+        CommandGroup(after: .textEditing) {
+            Menu("Find in Page") {
                 Button("Find…") { browser?.showFindBar() }
                     .keyboardShortcut("f", modifiers: .command)
                 Button("Find Next") { browser?.findNext() }
@@ -175,17 +178,6 @@ private struct BrowserCommands: Commands {
                     .keyboardShortcut("e", modifiers: .command)
             }
             .disabled(pageTab == nil)
-            // Replacing the group removes these too, so they're sent to the page or text field as AppKit would.
-            Menu("Spelling and Grammar") {
-                Button("Show Spelling and Grammar") { send(#selector(NSText.showGuessPanel(_:))) }
-                    .keyboardShortcut(":", modifiers: .command)
-                Button("Check Document Now") { send(#selector(NSText.checkSpelling(_:))) }
-                    .keyboardShortcut(";", modifiers: .command)
-            }
-            Menu("Speech") {
-                Button("Start Speaking") { send(#selector(NSTextView.startSpeaking(_:))) }
-                Button("Stop Speaking") { send(#selector(NSTextView.stopSpeaking(_:))) }
-            }
         }
         CommandMenu("Tabs") {
             Button("Next Tab") { browser?.switchTab(by: 1) }
@@ -331,18 +323,11 @@ private struct BrowserCommands: Commands {
                                   openAll: { browser?.openInNewTabs($0.map(\.url)) }, offersOpenAll: false)
             }
         }
-        #if DEBUG || !APP_STORE
         CommandMenu("Develop") {
             Button("Show Web Inspector") { browser?.showWebInspector() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(browser?.activeTab?.isNewTab != false)
         }
-        #endif
-    }
-
-    /// Sends an editing action to the focused page or text field.
-    private func send(_ action: Selector) {
-        NSApp.sendAction(action, to: nil, from: nil)
     }
 
     private static func menuTitle(_ title: String) -> String {

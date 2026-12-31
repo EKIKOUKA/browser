@@ -7,28 +7,19 @@ final class UpdateFeatureTests: XCTestCase {
     private let feed = "https://github.com/athasdev/browser/releases/latest/download/appcast.xml"
 
     func testUpdatesNeedAnHTTPSFeedAndARealPublicKey() {
-        XCTAssertTrue(UpdateFeature.isEnabled(info: ["SUFeedURL": feed, "SUPublicEDKey": wellFormedKey],
-                                              isAppStoreBuild: false))
+        XCTAssertTrue(UpdateFeature.isEnabled(info: ["SUFeedURL": feed, "SUPublicEDKey": wellFormedKey]))
 
         XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUFeedURL": feed,
-                                                      "SUPublicEDKey": UpdateFeature.publicKeyPlaceholder],
-                                               isAppStoreBuild: false))
-        XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUFeedURL": feed, "SUPublicEDKey": ""], isAppStoreBuild: false))
-        XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUFeedURL": feed, "SUPublicEDKey": "c2hvcnQ="],
-                                               isAppStoreBuild: false))
+                                                      "SUPublicEDKey": UpdateFeature.publicKeyPlaceholder]))
+        XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUFeedURL": feed, "SUPublicEDKey": ""]))
+        XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUFeedURL": feed, "SUPublicEDKey": "c2hvcnQ="]))
         XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUFeedURL": "http://example.com/appcast.xml",
-                                                      "SUPublicEDKey": wellFormedKey], isAppStoreBuild: false))
-        XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUPublicEDKey": wellFormedKey], isAppStoreBuild: false))
-        XCTAssertFalse(UpdateFeature.isEnabled(info: nil, isAppStoreBuild: false))
-    }
-
-    func testTheAppStoreBuildNeverUpdatesItself() {
-        XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUFeedURL": feed, "SUPublicEDKey": wellFormedKey],
-                                               isAppStoreBuild: true))
+                                                      "SUPublicEDKey": wellFormedKey]))
+        XCTAssertFalse(UpdateFeature.isEnabled(info: ["SUPublicEDKey": wellFormedKey]))
+        XCTAssertFalse(UpdateFeature.isEnabled(info: nil))
     }
 
     func testTheDirectBuildDeclaresSparklesFeedAndInstaller() throws {
-        XCTAssertFalse(UpdateFeature.isAppStoreBuild)
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertEqual((info["SUFeedURL"] as? String).flatMap(URL.init(string:))?.scheme, "https")
         XCTAssertEqual(info["SUEnableInstallerLauncherService"] as? Bool, true)

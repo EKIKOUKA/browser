@@ -22,6 +22,7 @@ final class DownloadItem: Identifiable {
     fileprivate(set) var totalBytes: Int64 = -1
     fileprivate(set) var destinationURL: URL?
     @ObservationIgnored fileprivate let download: WKDownload
+    @ObservationIgnored fileprivate var folderAccess: DownloadFolderAccess?
     @ObservationIgnored fileprivate var progressObservation: NSKeyValueObservation?
     /// Asks whether a download the page started on its own may go ahead, or `nil` when the user started it.
     @ObservationIgnored fileprivate var confirmation: (@MainActor () async -> Bool)?
@@ -39,10 +40,60 @@ final class DownloadItem: Identifiable {
 @Observable
 final class DownloadManager: NSObject, WKDownloadDelegate {
     private(set) var items: [DownloadItem] = []
-    @ObservationIgnored let directory: URL
+    private static let folderKey = "downloadFolderBookmark"
+    private let defaultDirectory: URL
+    private let defaults: UserDefaults?
+    private(set) var customDirectory: URL?
+    private var folderBookmark: Data?
 
-    init(directory: URL = .downloadsDirectory) {
-        self.directory = directory
+    override convenience init() {
+        self.init(directory: .downloadsDirectory, defaults: .standard)
+    }
+
+    init(directory: URL, defaults: UserDefaults? = nil) {
+        defaultDirectory = directory
+        self.defaults = defaults
+        folderBookmark = defaults?.data(forKey: Self.folderKey)
+        super.init()
+        if let folderBookmark {
+            customDirectory = try? resolveFolder(folderBookmark)
+        }
+    }
+
+    var directory: URL { customDirectory ?? defaultDirectory }
+    var hasCustomDirectory: Bool { folderBookmark != nil }
+
+    func setDirectory(_ url: URL) throws {
+        let bookmark = try url.bookmarkData(options: .withSecurityScope,
+                                            includingResourceValuesForKeys: nil, relativeTo: nil)
+        saveFolderBookmark(bookmark)
+        customDirectory = url
+    }
+
+    func resetDirectory() {
+        saveFolderBookmark(nil)
+        customDirectory = nil
+    }
+
+    private func saveFolderBookmark(_ bookmark: Data?) {
+        folderBookmark = bookmark
+        defaults?.set(bookmark, forKey: Self.folderKey)
+    }
+
+    private func resolveFolder(_ bookmark: Data) throws -> URL {
+        var stale = false
+        let folder = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                             relativeTo: nil, bookmarkDataIsStale: &stale)
+        if stale {
+            let access = DownloadFolderAccess(folder)
+            withExtendedLifetime(access) {
+                if let renewed = try? folder.bookmarkData(options: .withSecurityScope,
+                                                          includingResourceValuesForKeys: nil, relativeTo: nil) {
+                    saveFolderBookmark(renewed)
+                }
+            }
+        }
+        return folder
     }
 
     var isDownloading: Bool {
@@ -137,7 +188,23 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         if DownloadPreferences.asksWhereToSave {
             return await chooseDestination(for: item, suggestedFilename: suggestedFilename)
         }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var directory = defaultDirectory
+        if let folderBookmark {
+            guard let folder = try? resolveFolder(folderBookmark) else {
+                customDirectory = nil
+                return await chooseDestination(for: item, suggestedFilename: suggestedFilename)
+            }
+            customDirectory = folder
+            let access = DownloadFolderAccess(folder)
+            guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  FileManager.default.isWritableFile(atPath: folder.path) else {
+                return await chooseDestination(for: item, suggestedFilename: suggestedFilename)
+            }
+            item.folderAccess = access
+            directory = folder
+        } else {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
         // Downloads that are still running haven't necessarily created their files yet.
         let reserved = Set(items.filter { $0.state == .downloading }.compactMap(\.destinationURL))
         let url = Self.uniqueURL(for: suggestedFilename, in: directory) {
@@ -197,5 +264,21 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         values.quarantineProperties = properties
         var url = url
         try? url.setResourceValues(values)
+    }
+}
+
+
+/// Keeps the selected folder accessible while a download and its Finder actions are in the list.
+private final class DownloadFolderAccess {
+    private let url: URL
+    private let started: Bool
+
+    init(_ url: URL) {
+        self.url = url
+        started = url.startAccessingSecurityScopedResource()
+    }
+
+    deinit {
+        if started { url.stopAccessingSecurityScopedResource() }
     }
 }

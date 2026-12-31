@@ -1,10 +1,8 @@
-#if DEBUG || !APP_STORE
 import AppKit
 import WebKit
 
 /// WebKit exposes inspectability publicly, but these hooks for its local Inspector use private API.
 /// Every selector is checked first, so the Inspector just stays unavailable if WebKit changes.
-/// Release builds for the Mac App Store exclude these hooks.
 @MainActor
 enum WebInspector {
     /// Adds Inspect Element to the page's context menu.
@@ -31,10 +29,21 @@ enum WebInspector {
         return inspector.value(forKey: "isConnected") as? Bool ?? false
     }
 
+    static func dockedView(for webView: WKWebView) -> NSView? {
+        guard let parent = webView.superview, parent.subviews.count > 1,
+              let inspector = inspector(for: webView),
+              let frontend = frontend(for: inspector), frontend.superview === parent else { return nil }
+        return frontend
+    }
+
+    private static func frontend(for inspector: NSObject) -> WKWebView? {
+        guard inspector.responds(to: NSSelectorFromString("inspectorWebView")) else { return nil }
+        return inspector.value(forKey: "inspectorWebView") as? WKWebView
+    }
+
     private static func inspector(for webView: WKWebView) -> NSObject? {
         let inspectorSelector = NSSelectorFromString("_inspector")
         guard webView.responds(to: inspectorSelector) else { return nil }
         return webView.perform(inspectorSelector)?.takeUnretainedValue() as? NSObject
     }
 }
-#endif

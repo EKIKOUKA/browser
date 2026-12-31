@@ -326,6 +326,7 @@ enum FaviconData {
     static func read<Bytes: AsyncSequence>(_ bytes: Bytes, limit: Int) async throws -> Read
     where Bytes.Element == UInt8 {
         var data = Data()
+        
         for try await byte in bytes {
             guard data.count < limit else { return Read(bytes: data, isTruncated: true) }
             data.append(byte)
@@ -365,12 +366,15 @@ enum FaviconData {
                   kCGImageSourceShouldCache: false,
               ] as CFDictionary),
               CGImageSourceGetType(source) as String? == type.identifier else { return nil }
+        
         func width(at index: Int) -> Int {
             let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
             return properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
         }
+        
         guard let index = (0..<min(CGImageSourceGetCount(source), 16))
             .min(by: { abs(width(at: $0) - 64) < abs(width(at: $1) - 64) }) else { return nil }
+        
         return CGImageSourceCreateThumbnailAtIndex(source, index, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

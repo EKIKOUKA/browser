@@ -67,7 +67,7 @@ final class TabSuspensionTests: XCTestCase {
 
         browser.activeTabID = tab.id
         XCTAssertFalse(tab.isSuspended)
-        XCTAssertEqual(tab.contentView.subviews, [tab.webView].compactMap { $0 })
+        XCTAssertTrue(try XCTUnwrap(tab.webView).isDescendant(of: tab.contentView))
         try await waitUntil { !tab.isLoading && tab.pageTitle == "Second" && tab.canGoBack }
         XCTAssertEqual(tab.backList.map(\.url), [page(titled: "First")])
 

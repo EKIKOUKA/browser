@@ -6,10 +6,16 @@ options:
 settings:
   base:
     SWIFT_VERSION: 6.0
+    # The refresh controller is declared in the macOS 27 SDK.
+    "ATHAS_REFRESH_CONDITION[sdk=macosx27*]": ATHAS_NATIVE_PULL_TO_REFRESH
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(ATHAS_REFRESH_CONDITION)
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     # The release workflow sets both from the version tag and the commit count.
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DEBUG $(ATHAS_REFRESH_CONDITION)
 packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle

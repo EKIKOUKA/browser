@@ -35,9 +35,17 @@ final class DownloadManagerTests: XCTestCase {
     }
 
     func testDownloadLinkSavesBesideExistingFile() async throws {
-        let directory = try makeDirectory()
+        let directory = try makeDirectory().resolvingSymlinksInPath()
         try "old".write(to: directory.appending(path: "note.txt"), atomically: true, encoding: .utf8)
-        let downloads = DownloadManager(directory: directory)
+        let fallbackDirectory = try makeDirectory()
+        let suite = "DownloadFolderTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DownloadManager(directory: fallbackDirectory, defaults: defaults)
+        try settings.setDirectory(directory)
+
+        let downloads = DownloadManager(directory: fallbackDirectory, defaults: defaults)
+        XCTAssertEqual(downloads.directory.path, directory.path)
         let browser = BrowserModel(downloads: downloads)
         let tab = try XCTUnwrap(browser.activeTab)
         let webView = try XCTUnwrap(tab.webView)
@@ -51,11 +59,15 @@ final class DownloadManagerTests: XCTestCase {
         let item = try XCTUnwrap(downloads.items.first)
         XCTAssertEqual(item.name, "note 2.txt")
         XCTAssertEqual(item.progress, 1)
+        XCTAssertEqual(item.destinationURL?.deletingLastPathComponent().path, directory.path)
         XCTAssertEqual(try String(contentsOf: XCTUnwrap(item.destinationURL), encoding: .utf8), "hello")
         XCTAssertEqual(try String(contentsOf: directory.appending(path: "note.txt"), encoding: .utf8), "old")
         XCTAssertFalse(downloads.isDownloading)
 
         downloads.clearFinished()
         XCTAssertTrue(downloads.items.isEmpty)
+        downloads.resetDirectory()
+        XCTAssertEqual(DownloadManager(directory: fallbackDirectory, defaults: defaults).directory,
+                       fallbackDirectory)
     }
 }

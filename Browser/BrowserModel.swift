@@ -34,7 +34,7 @@ final class BrowserModel {
             if let pendingWindowFrame, window != nil {
                 restoreWindowFrame(pendingWindowFrame)
             }
-            #if LOCAL_DESKTOP_RESTORE && !APP_STORE
+            #if LOCAL_DESKTOP_RESTORE
             restorePendingDesktop()
             #endif
         }
@@ -49,7 +49,7 @@ final class BrowserModel {
     }
     /// Called when tabs open, close, or show another page, so other devices can list them.
     @ObservationIgnored var onTabsChange: (() -> Void)?
-    private var closedTabs: [ClosedTab] = []
+    private var closedTabGroups: [[ClosedTab]] = []
     var activeTabID: UUID? {
         didSet {
             guard oldValue != activeTabID else { return }
@@ -64,7 +64,6 @@ final class BrowserModel {
         }
     }
     var addressFocusRequest = 0
-    var findFocusRequest = 0
     var isShowingHistory = false
     var isShowingClearData = false
     var isShowingImport = false
@@ -73,6 +72,7 @@ final class BrowserModel {
     @ObservationIgnored private var suspender: TabSuspender?
 
     private struct ClosedTab {
+        let index: Int
         let url: URL?
         let title: String
         /// The tab's back-forward history, restored when it reopens.
@@ -146,7 +146,7 @@ final class BrowserModel {
     }
 
     var canReopenClosedTab: Bool {
-        !closedTabs.isEmpty
+        !closedTabGroups.isEmpty
     }
 
     func tab(withID id: UUID?) -> BrowserTab? {
@@ -155,7 +155,14 @@ final class BrowserModel {
     }
 
     private func makeTab(configuration: WKWebViewConfiguration? = nil) -> BrowserTab {
-        adopt(BrowserTab(configuration: configuration ?? makeConfiguration()))
+        if configuration == nil, extensions?.isRegistering == true {
+            // Let WebKit attach the profile's saved rule lists when creating the page.
+            let tab = adopt(BrowserTab(url: nil, title: "", interactionState: nil))
+            tab.isNewTab = true
+            tab.restore()
+            return tab
+        }
+        return adopt(BrowserTab(configuration: configuration ?? makeConfiguration(), suppliedByWebKit: configuration != nil))
     }
 
     private func adopt(_ tab: BrowserTab) -> BrowserTab {
@@ -185,6 +192,9 @@ final class BrowserModel {
         activeTabID = tab.id
     }
 
+    /// An index change alone can't distinguish a move from another tab crossing the selection.
+    private(set) var activeTabMoveRevision = 0
+
     /// Moves a tab to where another one is. A tab moved among the pinned tabs is pinned, and one moved among the
     /// others is unpinned, so the pinned tabs stay first.
     func moveTab(_ id: UUID, to destinationIndex: Int) {
@@ -195,6 +205,7 @@ final class BrowserModel {
         tabs.move(fromOffsets: IndexSet(integer: sourceIndex),
                   toOffset: destinationIndex > sourceIndex ? destinationIndex + 1 : destinationIndex)
         tabs[destinationIndex].isPinned = isPinned
+        if id == activeTabID { activeTabMoveRevision &+= 1 }
     }
 
     /// How many tabs at the start of the window are pinned.
@@ -222,9 +233,7 @@ final class BrowserModel {
     func closeOtherTabs(than id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         let closingIDs = Set(tabs.filter { $0.id != id && !$0.isPinned }.map(\.id))
-        for tab in tabs where closingIDs.contains(tab.id) {
-            rememberClosedTab(tab)
-        }
+        rememberClosedTabs(ids: closingIDs)
         tabs.removeAll { closingIDs.contains($0.id) }
         activeTabID = id
     }
@@ -233,8 +242,8 @@ final class BrowserModel {
     func closeTabs(after id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let closingTabs = tabs[(index + 1)...].filter { !$0.isPinned }
-        closingTabs.forEach(rememberClosedTab)
         let closingIDs = Set(closingTabs.map(\.id))
+        rememberClosedTabs(ids: closingIDs)
         tabs.removeAll { closingIDs.contains($0.id) }
         if let activeTabID, closingIDs.contains(activeTabID) {
             self.activeTabID = id
@@ -271,35 +280,47 @@ final class BrowserModel {
             window.performClose(nil)
             return
         }
-        rememberClosedTab(tabs[index])
+        rememberClosedTabs(ids: [id])
         tabs.remove(at: index)
         if activeTabID == id {
             activeTabID = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
         }
     }
 
-    /// Saves the history before releasing the closed tab's page.
-    private func rememberClosedTab(_ tab: BrowserTab) {
-        let isBlank = tab.isNewTab || tab.url == nil
-        closedTabs.append(ClosedTab(url: isBlank ? nil : tab.url, title: tab.pageTitle,
-                                    interactionState: isBlank ? nil : tab.interactionState, isPinned: tab.isPinned))
-        if closedTabs.count > 10 { closedTabs.removeFirst() }
-        tab.releasePage()
+    /// Records one close action, including each tab's original position and history.
+    private func rememberClosedTabs(ids: Set<UUID>) {
+        let group = tabs.enumerated().compactMap { index, tab -> ClosedTab? in
+            guard ids.contains(tab.id) else { return nil }
+            let isBlank = tab.isNewTab || tab.url == nil
+            let closed = ClosedTab(index: index, url: isBlank ? nil : tab.url, title: tab.pageTitle,
+                                   interactionState: isBlank ? nil : tab.interactionState, isPinned: tab.isPinned)
+            tab.releasePage()
+            return closed
+        }
+        guard !group.isEmpty else { return }
+        closedTabGroups.append(group)
+        if closedTabGroups.count > 10 { closedTabGroups.removeFirst() }
     }
 
     func reopenClosedTab() {
-        guard let closedTab = closedTabs.popLast() else { return }
-        guard closedTab.url != nil else {
-            addTab()
-            if closedTab.isPinned, let activeTabID { setPinned(true, for: activeTabID) }
-            return
+        guard let group = closedTabGroups.popLast() else { return }
+        var restored = tabs
+        var lastReopened: BrowserTab?
+        for closed in group {
+            let tab = closed.url == nil ? makeTab()
+                : adopt(BrowserTab(url: closed.url, title: closed.title, interactionState: closed.interactionState))
+            tab.isPinned = closed.isPinned
+            let pinnedCount = restored.prefix(while: \.isPinned).count
+            let index = closed.isPinned ? min(closed.index, pinnedCount)
+                : min(restored.count, max(pinnedCount, closed.index))
+            restored.insert(tab, at: index)
+            lastReopened = tab
         }
-        // Selecting the suspended tab restores its history, or loads its address.
-        let tab = adopt(BrowserTab(url: closedTab.url, title: closedTab.title,
-                                   interactionState: closedTab.interactionState))
-        tabs.append(tab)
-        if closedTab.isPinned { setPinned(true, for: tab.id) }
-        activeTabID = tab.id
+        tabs = restored
+        if group.count == 1 || activeTabID == nil {
+            activeTabID = lastReopened?.id
+            if lastReopened?.isNewTab == true { requestAddressFocus() }
+        }
     }
 
     /// Opens a tab after the opener and any tabs it opened before, like a page's pop-up or a ⌘-clicked link. A pinned
@@ -318,7 +339,7 @@ final class BrowserModel {
             index += 1
         }
         tabs.insert(tab, at: index)
-        if let request { tab.webView?.load(request) }
+        if let request { tab.loadRequest(request) }
         if select { activeTabID = tab.id }
         return tab
     }
@@ -372,7 +393,7 @@ final class BrowserModel {
     }
 
     func stopLoading() {
-        activeTab?.webView?.stopLoading()
+        activeTab?.stopLoading()
     }
 
     func goBack() {
@@ -380,7 +401,7 @@ final class BrowserModel {
     }
 
     func goForward() {
-        activeTab?.webView?.goForward()
+        activeTab?.goForward()
     }
 
     func go(to item: WKBackForwardListItem) {
@@ -396,7 +417,7 @@ final class BrowserModel {
         tabs.count == 1 && tabs[0].isNewTab
     }
 
-    #if LOCAL_DESKTOP_RESTORE && !APP_STORE
+    #if LOCAL_DESKTOP_RESTORE
     @ObservationIgnored private var pendingDesktop: UUID?
 
     private func restorePendingDesktop() {
@@ -451,7 +472,7 @@ final class BrowserModel {
     /// Pinned tabs come first, even from a file that saved them elsewhere.
     func restoreSession(_ session: WindowSession) {
         if let frame = session.frame { restoreWindowFrame(frame) }
-        #if LOCAL_DESKTOP_RESTORE && !APP_STORE
+        #if LOCAL_DESKTOP_RESTORE
         if !isPrivate {
             pendingDesktop = session.desktopUUID
             restorePendingDesktop()
@@ -472,41 +493,13 @@ final class BrowserModel {
 
     // MARK: Find
 
-    /// Shows the find bar, starting with the text last searched for in any app.
-    func showFindBar() {
-        guard let tab = activeTab, !tab.isNewTab else { return }
-        if tab.findText.isEmpty, let text = NSPasteboard(name: .find).string(forType: .string) {
-            tab.findText = text
-        }
-        tab.isFindBarVisible = true
-        findFocusRequest += 1
-    }
+    func showFindBar() { activeTab?.performFind(.showFindInterface) }
 
     func findNext(backwards: Bool = false) {
-        guard let tab = activeTab, !tab.isNewTab else { return }
-        guard !tab.findText.isEmpty else { return showFindBar() }
-        tab.isFindBarVisible = true
-        tab.find(backwards: backwards)
+        activeTab?.performFind(backwards ? .previousMatch : .nextMatch)
     }
 
-    func useSelectionForFind() {
-        guard let tab = activeTab, !tab.isNewTab else { return }
-        Task {
-            guard let text = await tab.selectedText(), !text.isEmpty else { return }
-            let pasteboard = NSPasteboard(name: .find)
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
-            tab.findText = text
-            tab.isFindBarVisible = true
-            tab.find()
-        }
-    }
-
-    func closeFindBar() {
-        guard let tab = activeTab else { return }
-        tab.isFindBarVisible = false
-        tab.focusPage()
-    }
+    func useSelectionForFind() { activeTab?.performFind(.setSearchString) }
 
     // MARK: Zoom
 
@@ -545,12 +538,10 @@ final class BrowserModel {
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
-    #if DEBUG || !APP_STORE
     func showWebInspector() {
         guard let tab = activeTab, !tab.isNewTab, let webView = tab.webView else { return }
         WebInspector.show(for: webView)
     }
-    #endif
 
     /// Background tabs that can be suspended to free memory, least recently used first. A pop-up and its opener
     /// can script each other, so neither is suspended while both are open.
@@ -575,7 +566,7 @@ final class BrowserModel {
     }
 }
 
-#if LOCAL_DESKTOP_RESTORE && !APP_STORE
+#if LOCAL_DESKTOP_RESTORE
 /// Opt in on the local Browser target only. Resolve private symbols at runtime so
 /// a missing API or a deleted desktop never prevents normal session restoration.
 @MainActor

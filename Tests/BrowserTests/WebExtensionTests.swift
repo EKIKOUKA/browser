@@ -181,6 +181,47 @@ final class WebExtensionRuntimeTests: XCTestCase {
         }
     }
 
+    func testRulePersistenceAcrossExtensionControllers() async throws {
+        let profile = UUID()
+        let directory = FileManager.default.temporaryDirectory.appending(path: profile.uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try """
+        {"manifest_version":3,"name":"Persistence","version":"1.0","description":"Rule lifetime test",
+         "permissions":["declarativeNetRequest"],"action":{"default_popup":"page.html"}}
+        """.write(to: directory.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
+        try "<!doctype html><title>Rules</title>".write(to: directory.appending(path: "page.html"),
+                                                       atomically: true, encoding: .utf8)
+        for first in [true, false] {
+            let store = WebExtensionStore(defaults: nil, folder: nil, persistentID: profile, dataStore: .default())
+            let bundle = try await WKWebExtension(resourceBaseURL: directory)
+            let context = WKWebExtensionContext(for: bundle)
+            context.uniqueIdentifier = profile.uuidString
+            for permission in bundle.requestedPermissions {
+                context.setPermissionStatus(.grantedExplicitly, for: permission)
+            }
+            try store.controller.load(context)
+            defer { try? store.controller.unload(context) }
+            let view = try XCTUnwrap(context.action(for: nil)?.popupWebView)
+            try await waitUntil { view.title == "Rules" && !view.isLoading }
+            let result = try await view.callAsyncJavaScript("""
+                const api = browser.declarativeNetRequest;
+                const rule = id => ({id, action:{type:'block'}, condition:{urlFilter:'||test'+id+'.invalid^'}});
+                if (first) {
+                    await api.updateDynamicRules({addRules:[rule(1)]});
+                    await api.updateSessionRules({addRules:[rule(2)]});
+                }
+                return JSON.stringify([(await api.getDynamicRules()).map(r => r.id),
+                                       (await api.getSessionRules()).map(r => r.id)]);
+                """, arguments: ["first": first], contentWorld: .page)
+            XCTAssertEqual(result as? String, first ? "[[1],[2]]" : "[[1],[]]")
+            if !first, let data = await store.controller.dataRecord(ofTypes: WKWebExtensionController.allExtensionDataTypes,
+                                                                   for: context) {
+                await store.controller.removeData(ofTypes: WKWebExtensionController.allExtensionDataTypes, from: [data])
+            }
+        }
+    }
+
     func testProfileStoreDisablesAndRestartsBackgroundWithoutLosingPermissions() async throws {
         let id = UUID().uuidString
         let suite = "dev.athas.browser.tests.lifecycle." + id
@@ -211,6 +252,13 @@ final class WebExtensionRuntimeTests: XCTestCase {
         let store = WebExtensionStore(defaults: defaults, folder: folder, persistentID: nil, dataStore: .nonPersistent())
         let first = try await loadedContext(in: store, id: id)
         try await assertBackgroundResponds(first)
+        let browser = BrowserModel(extensions: store)
+        browser.open(first.baseURL.appending(path: "popup.html"), inNewTab: true)
+        let view = try XCTUnwrap(browser.activeTab?.webView)
+        try await waitUntil { !view.isLoading && view.title == "Lifecycle test" }
+        let response = try await view.callAsyncJavaScript("return await browser.runtime.sendMessage('background');", contentWorld: .page)
+        XCTAssertEqual(response as? String, "ready")
+        browser.closeTab(try XCTUnwrap(browser.activeTabID))
         store.setEnabled(false, for: id)
         XCTAssertTrue(store.controller.extensionContexts.isEmpty)
         XCTAssertNil(store.contexts[id])
@@ -481,6 +529,123 @@ final class WebExtensionRuntimeTests: XCTestCase {
 /// Opt-in live check using unpacked Chrome Web Store packages supplied by the tester.
 @MainActor
 final class InstalledAdBlockerTests: XCTestCase {
+    func testFirstNavigationWithInstalledRules() async throws {
+        let server = try await startTestServer()
+        defer { server.cancel() }
+        let port = try XCTUnwrap(server.port?.rawValue)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        let id = UUID().uuidString
+        let suite = "dev.athas.browser.tests.firstLoad." + id
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: id)
+        let directory = folder.appending(path: id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try """
+        {"manifest_version":3,"name":"First Load","description":"Test blocking on first load","version":"1.0",
+         "permissions":["declarativeNetRequest"],"host_permissions":["<all_urls>"],
+         "content_scripts":[{"matches":["<all_urls>"],"js":["start.js"],"run_at":"document_start"}],
+         "declarative_net_request":{"rule_resources":[{"id":"ads","enabled":true,"path":"rules.json"}]}}
+        """.write(to: directory.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
+        try """
+        [{"id":1,"priority":1,"action":{"type":"block"},"condition":{"urlFilter":"/88/tag.min.js","resourceTypes":["script"]}}]
+        """.write(to: directory.appending(path: "rules.json"), atomically: true, encoding: .utf8)
+        try "document.addEventListener('DOMContentLoaded', () => document.body.dataset.injected = 'yes');"
+            .write(to: directory.appending(path: "start.js"), atomically: true, encoding: .utf8)
+        var record = InstalledExtension(id: id, source: .file, name: "First Load", version: "1.0")
+        record.grantedPermissions = ["declarativeNetRequest"]
+        record.grantedMatchPatterns = ["<all_urls>"]
+        // Make the blocker load last, as in a profile with other enabled extensions.
+        var records: [InstalledExtension] = []
+        for index in 0..<100 {
+            let other = folder.appending(path: "other-\(index)")
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            try #"{"manifest_version":3,"name":"Other","description":"Registration load fixture","version":"1.0"}"#
+                .write(to: other.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
+            records.append(InstalledExtension(id: other.lastPathComponent, source: .file, name: "Other"))
+        }
+        defaults.set(try JSONEncoder().encode(records + [record]), forKey: WebExtensionStore.storageKey)
+
+        let data = WKWebsiteDataStore.default()
+        let store = WebExtensionStore(defaults: defaults, folder: folder, persistentID: nil, dataStore: data)
+        let browser = BrowserModel(websiteDataStore: data, extensions: store)
+        browser.open(url)
+        try await waitUntil { browser.activeTab?.webView != nil }
+        let view = try XCTUnwrap(browser.activeTab?.webView)
+        let complete = try await waitFor(view, script: "document.body?.dataset.control && document.readyState === 'complete'", seconds: 10)
+        XCTAssertTrue(complete)
+        XCTAssertEqual(store.contexts.count, records.count + 1, "\(store.loadErrors)")
+        let state = try await view.evaluateJavaScript("({...document.body.dataset})") as? [String: String]
+        XCTAssertEqual(state?["control"], "loaded")
+        XCTAssertEqual(state?["ad"], "blocked")
+        XCTAssertEqual(state?["injected"], "yes")
+    }
+
+    func testAdGuardColdStart() async throws {
+        guard let path = ProcessInfo.processInfo.environment["ATHAS_ADGUARD_BENCH"],
+              let profile = UUID(uuidString: ProcessInfo.processInfo.environment["ATHAS_ADGUARD_PROFILE"] ?? "") else {
+            throw XCTSkip("Supply a disposable extension folder and a test-only profile UUID.")
+        }
+        let id = "bgnkhhnnamicmpeenaelnjfhikgbkllg"
+        let folder = URL(filePath: path)
+        let bundle = try await WKWebExtension(resourceBaseURL: folder.appending(path: id))
+        var record = InstalledExtension(id: id, source: .file, name: "AdGuard", version: bundle.version)
+        record.grantedPermissions = bundle.requestedPermissions.map(\.rawValue)
+        record.grantedMatchPatterns = bundle.allRequestedMatchPatterns.map(\.string)
+        let suite = "dev.athas.browser.bench." + profile.uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(try JSONEncoder().encode([record]), forKey: WebExtensionStore.storageKey)
+        let server = try await startTestServer()
+        defer { server.cancel() }
+        let port = try XCTUnwrap(server.port?.rawValue)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        let data = WKWebsiteDataStore(forIdentifier: profile)
+        let began = ContinuousClock.now
+        let store = WebExtensionStore(defaults: defaults, folder: folder, persistentID: profile, dataStore: data)
+        let browser = BrowserModel(websiteDataStore: data, extensions: store)
+        let restore = ProcessInfo.processInfo.environment["ATHAS_ADGUARD_RESTORE"] == "1"
+        if restore {
+            browser.restoreSession(WindowSession(tabs: [TabSession(url: url, title: "First page", interactionState: nil)],
+                                                 selectedIndex: 0))
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        browser.window = window
+        window.contentView = browser.activeTab?.contentView
+        store.windows = { [weak browser] in browser.map { [$0] } ?? [] }
+        store.didOpenWindow(browser)
+        store.controller.didFocusWindow(browser.extensionWindow)
+        defer { store.didCloseWindow(browser); window.close() }
+        if !restore { browser.open(url) }
+        try await waitUntil { browser.activeTab?.webView != nil }
+        let view = try XCTUnwrap(browser.activeTab?.webView)
+        await store.waitForRegistration()
+        let context = try XCTUnwrap(store.contexts[id], "\(store.loadErrors)")
+        print("BENCH registration", restore ? "restore" : "open", began.duration(to: .now))
+        let first = try await waitFor(view, script: "document.body?.dataset.ad && document.body.dataset.control === 'loaded'", seconds: 15)
+        let result = try await view.evaluateJavaScript("document.body.dataset.ad") as? String
+        print("BENCH first", first, result ?? "missing", began.duration(to: .now))
+        XCTAssertTrue(first)
+        XCTAssertEqual(result, "blocked")
+        let popup = try XCTUnwrap(context.action(for: browser.activeTab?.extensionTab)?.popupWebView)
+        let ready = try await waitFor(popup, script: "!!document.querySelector('button.popup-header__button[title]') && !!document.querySelector('button .action__title')", seconds: 65)
+        print("BENCH popup", ready, began.duration(to: .now))
+        XCTAssertTrue(ready)
+        let summary = try await popup.callAsyncJavaScript("""
+            const api = browser.declarativeNetRequest;
+            return JSON.stringify([await api.getEnabledRulesets(),(await api.getDynamicRules()).length,
+                                   (await api.getSessionRules()).length]);
+            """, contentWorld: .page)
+        print("BENCH rules", summary ?? "")
+        browser.open(url, inNewTab: true)
+        let after = try XCTUnwrap(browser.activeTab?.webView)
+        let filtered = try await waitFor(after, script: "document.body?.dataset.ad === 'blocked' && document.body.dataset.control === 'loaded'", seconds: 10)
+        XCTAssertTrue(filtered)
+    }
+
     func testAdGuardFirstPopupAndBlocking() async throws {
         try await verify("bgnkhhnnamicmpeenaelnjfhikgbkllg", isAdGuard: true)
     }

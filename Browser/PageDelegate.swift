@@ -6,6 +6,38 @@ import WebKit
 @MainActor
 final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     weak var tab: BrowserTab?
+
+    func installRefreshControl(on web: WKWebView) {
+        #if ATHAS_NATIVE_PULL_TO_REFRESH
+        if #available(macOS 27.0, *), web.refreshController == nil {
+            let refresh = NSRefreshController()
+            refresh.target = self
+            refresh.tintColor = .systemGray
+            refresh.action = #selector(pullToRefresh)
+            web.refreshController = refresh
+        }
+        #endif
+    }
+
+    #if ATHAS_NATIVE_PULL_TO_REFRESH
+    @available(macOS 27.0, *)
+    // AppKit sends the controller's internal control as the action sender.
+    @objc func pullToRefresh() {
+        guard let tab, let web = tab.webView, let refresh = web.refreshController else { return }
+        
+        guard !web.isLoading, web.fullscreenState == .notInFullscreen,
+              let url = web.url, !url.isFileURL, tab.loadError == nil else {
+            refresh.endRefreshing()
+            return
+        }
+        if let host = tab.contentView.superview as? PageHostView, host.isScrolling {
+            host.pendingRefresh = self
+            return
+        }
+        tab.reload()
+    }
+    #endif
+
     /// Whether the main frame is loading an address the user opened from the browser, such as the address bar,
     /// rather than one the page navigated to on its own.
     var isLoadingFromBrowser = false
@@ -31,9 +63,16 @@ final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .cancel
         }
         if navigationAction.targetFrame?.isMainFrame == true, let browser = tab?.browser,
-           identifyAgain(as: browser.compatibility.userAgent(for: navigationAction.request.url), in: webView,
-                         for: navigationAction) {
+           identifyAgain(as: browser.compatibility.userAgent(for: navigationAction.request.url), for: navigationAction) {
             return .cancel
+        }
+        // Restored tabs can navigate before the profile has attached its filters.
+        if navigationAction.targetFrame?.isMainFrame == true,
+           let scheme = navigationAction.request.url?.scheme?.lowercased(),
+           scheme == "https" || scheme == "http", let browser = tab?.browser {
+            await browser.extensions?.waitForRegistration()
+            await browser.contentBlocker.waitForInitialRules()
+            guard tab?.webView === webView else { return .cancel }
         }
         return .allow
     }
@@ -41,21 +80,23 @@ final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Switches the page's user agent when it navigates to a site told it's in another browser, or back. A request
     /// already has its user agent, so the navigation starts over with the new one. Going back or forward can't start
     /// over, and keeps the agent it has until the next load; neither can a form that posts data.
-    private func identifyAgain(as userAgent: String?, in webView: WKWebView,
+    private func identifyAgain(as userAgent: String?,
                                for navigationAction: WKNavigationAction) -> Bool {
-        let current = webView.customUserAgent.flatMap { $0.isEmpty ? nil : $0 }
+        guard let tab else { return false }
+        let current = tab.customUserAgent.flatMap { $0.isEmpty ? nil : $0 }
         guard current != userAgent else { return false }
-        webView.customUserAgent = userAgent
+        tab.customUserAgent = userAgent
+        
         switch navigationAction.navigationType {
-        case .backForward:
-            return false
-        case .reload:
-            webView.reload()
-            return true
-        default:
-            guard (navigationAction.request.httpMethod ?? "GET") == "GET" else { return false }
-            webView.load(navigationAction.request)
-            return true
+            case .backForward:
+                return false
+            case .reload:
+                tab.reloadPage()
+                return true
+            default:
+                guard (navigationAction.request.httpMethod ?? "GET") == "GET" else { return false }
+                tab.loadRequest(navigationAction.request)
+                return true
         }
     }
 
@@ -131,11 +172,12 @@ final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
         let permissions: Set<SitePermissions.Permission> = switch type {
-        case .camera: [.camera]
-        case .microphone: [.microphone]
-        case .cameraAndMicrophone: [.camera, .microphone]
-        @unknown default: []
+            case .camera: [.camera]
+            case .microphone: [.microphone]
+            case .cameraAndMicrophone: [.camera, .microphone]
+            @unknown default: []
         }
+        
         guard let browser = tab?.browser, !permissions.isEmpty, !origin.host.isEmpty else { return .deny }
         let site = origin.port == 0 ? origin.host : "\(origin.host):\(origin.port)"
         let topSite = frame.isMainFrame ? nil : webView.url?.host()
@@ -143,6 +185,7 @@ final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
             [weak self] in
             await self?.askForMediaCapture(permissions, site: site, embeddedIn: topSite, in: webView)
         }
+        
         return isAllowed ? .grant : .deny
     }
 
@@ -172,14 +215,16 @@ final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// suspended, and loads again when it's selected.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let tab else { return }
+        
         // A page that crashes again right away would crash in a loop, so it shows an error instead.
         if tab.recordCrash() {
             let url = webView.url ?? tab.url
             tab.showLoadError(PageLoadError(kind: .crashed, url: url), coversPreviousPage: false)
             return
         }
+        
         if tab.browser?.activeTabID == tab.id {
-            webView.reload()
+            tab.reloadPage()
         } else {
             tab.suspend()
         }

@@ -20,7 +20,6 @@ struct ExtensionToolbar: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
         .help("Extensions")
         .accessibilityLabel("Extensions")
         .background(ViewAnchorReader(anchor: anchor))

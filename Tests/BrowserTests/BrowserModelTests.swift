@@ -203,6 +203,29 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertTrue(browser.canReopenClosedTab)
     }
 
+    func testReopenOtherTabsRestoresTheWholeGroupInOrder() throws {
+        let browser = BrowserModel()
+        for _ in 0..<14 { browser.addTab() }
+        let pinned = browser.tabs[0].id
+        browser.setPinned(true, for: pinned)
+        let kept = browser.tabs[6].id
+        browser.closeTab(try XCTUnwrap(browser.tabs.last).id)
+
+        browser.closeOtherTabs(than: kept)
+        XCTAssertEqual(browser.tabs.map(\.id), [pinned, kept])
+        browser.reopenClosedTab()
+
+        XCTAssertEqual(browser.tabs.count, 14)
+        XCTAssertEqual(browser.tabs[0].id, pinned)
+        XCTAssertEqual(browser.tabs[6].id, kept)
+        XCTAssertEqual(browser.activeTabID, kept)
+        XCTAssertTrue(browser.canReopenClosedTab)
+
+        browser.reopenClosedTab()
+        XCTAssertEqual(browser.tabs.count, 15)
+        XCTAssertFalse(browser.canReopenClosedTab)
+    }
+
     func testCloseTabsToTheRightMovesSelectionWhenActiveTabCloses() {
         let browser = BrowserModel()
         browser.addTab()

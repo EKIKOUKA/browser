@@ -21,6 +21,7 @@ final class DefaultBrowser {
     /// macOS asks the user to confirm before it changes the default browser.
     func makeDefault() async {
         let app = Bundle.main.bundleURL
+        
         do {
             try await NSWorkspace.shared.setDefaultApplication(at: app, toOpenURLsWithScheme: "http")
             // macOS usually changes HTTPS along with HTTP, which would make asking again a second prompt.
@@ -28,6 +29,7 @@ final class DefaultBrowser {
             if !isDefault {
                 try await NSWorkspace.shared.setDefaultApplication(at: app, toOpenURLsWithScheme: "https")
             }
+            
             try? await NSWorkspace.shared.setDefaultApplication(at: app, toOpen: .html)
         } catch {
             // The user kept their current browser.
@@ -55,9 +57,9 @@ final class ExternalURLRouter {
     /// Web pages and local files open; other schemes, like `javascript:`, are ignored.
     static func canOpen(_ url: URL) -> Bool {
         switch url.scheme?.lowercased() {
-        case "http", "https": url.host()?.isEmpty == false
-        case "file": url.isFileURL
-        default: false
+            case "http", "https": url.host()?.isEmpty == false
+            case "file": url.isFileURL
+            default: false
         }
     }
 

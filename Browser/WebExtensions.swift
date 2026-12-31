@@ -56,6 +56,7 @@ final class WebExtensionStore {
     @ObservationIgnored private(set) var contexts: [String: WKWebExtensionContext] = [:]
 
     @ObservationIgnored private var loggedRuntimeErrors: [String: Set<String>] = [:]
+    @ObservationIgnored private var startup: Task<Void, Never>?
     @ObservationIgnored private var loadAttempts: [String: UUID] = [:]
     @ObservationIgnored private var resourceCopies: [String: SafariResources] = [:]
     let controller: WKWebExtensionController
@@ -97,12 +98,24 @@ final class WebExtensionStore {
         controller.delegate = delegate
         observeWindowsAndPermissions()
         guard !installed.isEmpty else { return }
-        Task {
-            for record in installed where record.isEnabled {
-                await load(record)
+        let enabled = installed.filter(\.isEnabled)
+        if !enabled.isEmpty {
+            startup = Task {
+                for record in enabled { await load(record) }
+                startup = nil
             }
+        }
+        Task {
+            await waitForRegistration()
             await checkForUpdates()
         }
+    }
+
+    var isRegistering: Bool { startup != nil }
+
+    /// Wait only for local extension registration, never for an online update or a popup.
+    func waitForRegistration() async {
+        await startup?.value
     }
 
     /// The loaded extensions with a toolbar button, in the order they were installed.

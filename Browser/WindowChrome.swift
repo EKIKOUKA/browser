@@ -192,6 +192,14 @@ final class BrowserWindowCloseDelegate: NSObject, NSWindowDelegate {
         return forwardedDelegate?.windowShouldClose?(sender) ?? true
     }
 
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions)
+        -> NSApplication.PresentationOptions {
+        var options = forwardedDelegate?.window?(window, willUseFullScreenPresentationOptions: proposedOptions)
+            ?? proposedOptions
+        if options.contains(.autoHideMenuBar) { options.insert(.autoHideToolbar) }
+        return options
+    }
+
     override func responds(to selector: Selector!) -> Bool {
         super.responds(to: selector) || forwardedDelegate?.responds(to: selector) == true
     }
@@ -207,6 +215,8 @@ final class BrowserWindowCloseDelegate: NSObject, NSWindowDelegate {
 struct WindowChromeConfigurator: NSViewRepresentable {
     let titlebarHeight: CGFloat
     @Binding var isFullScreen: Bool
+    var fullScreenAccessory: AnyView?
+    var fullScreenAccessoryHeight: CGFloat
     var onWindowChange: (NSWindow?) -> Void = { _ in }
     var handleKeyDown: ((NSEvent) -> Bool)?
     var handleNativeClose: (() -> Bool)?
@@ -225,6 +235,7 @@ struct WindowChromeConfigurator: NSViewRepresentable {
         view.handleKeyDown = handleKeyDown
         view.handleNativeClose = handleNativeClose
         view.titlebarHeight = titlebarHeight
+        view.updateFullScreenAccessory(fullScreenAccessory, height: fullScreenAccessoryHeight)
     }
 }
 
@@ -235,6 +246,7 @@ final class WindowChromeView: NSView {
     var handleKeyDown: ((NSEvent) -> Bool)?
     var handleNativeClose: (() -> Bool)?
     private var keyMonitor: Any?
+    private var fullScreenAccessoryController: NSTitlebarAccessoryViewController?
     private let closeDelegate = BrowserWindowCloseDelegate()
     private weak var observedWindow: NSWindow?
     var titlebarHeight = BrowserChrome.tabRowHeight {
@@ -246,6 +258,9 @@ final class WindowChromeView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if observedWindow !== window {
+            removeFullScreenAccessory(from: observedWindow)
+        }
         if observedWindow?.delegate === closeDelegate {
             observedWindow?.delegate = closeDelegate.forwardedDelegate
         }
@@ -279,6 +294,9 @@ final class WindowChromeView: NSView {
             NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     if name == NSWindow.didBecomeKeyNotification { self?.installCloseDelegateIfNeeded() }
+                    if name == NSWindow.didEnterFullScreenNotification {
+                        DispatchQueue.main.async { [weak self] in self?.alignFullScreenToolbar() }
+                    }
                     self?.layoutWindowButtons()
                 }
             }
@@ -290,6 +308,52 @@ final class WindowChromeView: NSView {
         DispatchQueue.main.async { [weak self] in
             self?.installCloseDelegateIfNeeded()
             self?.layoutWindowButtons()
+        }
+    }
+
+    func updateFullScreenAccessory(_ content: AnyView?, height: CGFloat) {
+        guard let window, window.styleMask.contains(.fullScreen), let content else {
+            removeFullScreenAccessory(from: observedWindow)
+            return
+        }
+        if let host = fullScreenAccessoryController?.view as? NSHostingView<AnyView> {
+            host.rootView = content
+            if host.frame.height != height { host.setFrameSize(NSSize(width: host.frame.width, height: height)) }
+            return
+        }
+        let host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: window.frame.width, height: height)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .bottom
+        accessory.fullScreenMinHeight = 0
+        accessory.automaticallyAdjustsSize = false
+        accessory.view = host
+        fullScreenAccessoryController = accessory
+        window.addTitlebarAccessoryViewController(accessory)
+    }
+
+    private func removeFullScreenAccessory(from window: NSWindow?) {
+        guard let accessory = fullScreenAccessoryController else { return }
+        fullScreenAccessoryController = nil
+        if let window, let index = window.titlebarAccessoryViewControllers.firstIndex(of: accessory) {
+            window.removeTitlebarAccessoryViewController(at: index)
+        }
+    }
+
+    // AppKit sometimes moves the toolbar into its reveal window one full row
+    // outside the titlebar. Leave the reveal window and its animation untouched.
+    private func alignFullScreenToolbar() {
+        guard let window, window.styleMask.contains(.fullScreen),
+              var row = window.toolbar?.items.first?.view,
+              let revealWindow = row.window, revealWindow !== window else { return }
+        while let parent = row.superview {
+            if row.frame.size == parent.bounds.size, row.frame.minY == parent.bounds.maxY,
+               row.frame.height == titlebarHeight, row.frame.width == revealWindow.frame.width {
+                row.setFrameOrigin(parent.bounds.origin)
+                return
+            }
+            row = parent
         }
     }
 
@@ -308,8 +372,9 @@ final class WindowChromeView: NSView {
             DispatchQueue.main.async { onFullScreenChange(isFullScreen) }
         }
 
-        guard !isFullScreen,
-              let closeButton = window.standardWindowButton(.closeButton),
+        guard !isFullScreen else { return }
+
+        guard let closeButton = window.standardWindowButton(.closeButton),
               let titlebarView = closeButton.superview,
               let titlebarContainer = titlebarView.superview else { return }
 

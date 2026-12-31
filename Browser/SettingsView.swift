@@ -20,6 +20,7 @@ struct SettingsView: View {
     let profiles: ProfileStore
     let passkeys: Passkeys
     let updater: AppUpdater
+    let downloads: DownloadManager
     @AppStorage(SettingsTab.storageKey) private var tab = SettingsTab.general
     /// `nil` for the default profile.
     @State private var profileID: UUID?
@@ -59,7 +60,7 @@ struct SettingsView: View {
                 .id("siteSettings-\(data.id)")
                 .tabItem { Label("Site Settings", systemImage: "globe") }
                 .tag(SettingsTab.siteSettings)
-            DownloadSettings()
+            DownloadSettings(downloads: downloads)
                 .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
                 .tag(SettingsTab.downloads)
             ExtensionSettings(store: data.extensions, profilePicker: profilePicker)
@@ -590,13 +591,47 @@ private struct SiteSettings: View {
 }
 
 private struct DownloadSettings: View {
+    let downloads: DownloadManager
     @AppStorage(DownloadPreferences.asksWhereToSaveKey) private var asksWhereToSave = false
+    @State private var folderError: String?
 
     var body: some View {
         Form {
-            Toggle(isOn: $asksWhereToSave) {
-                Text("Ask where to save each download")
-                Text("When off, downloads save to the Downloads folder.")
+            LabeledContent("Download location") {
+                HStack {
+                    Text(downloads.hasCustomDirectory && downloads.customDirectory == nil
+                         ? String(localized: "Folder unavailable")
+                         : (downloads.directory.path as NSString).abbreviatingWithTildeInPath)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(downloads.directory.path)
+                    Button("Choose Folder…", action: chooseFolder)
+                    if downloads.hasCustomDirectory {
+                        Button("Use Downloads Folder") { downloads.resetDirectory() }
+                    }
+                }
+            }
+            Toggle("Ask where to save each download", isOn: $asksWhereToSave)
+            if let folderError {
+                Text(folderError).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = downloads.directory
+        Task {
+            guard await panel.begin() == .OK, let url = panel.url else { return }
+            do {
+                try downloads.setDirectory(url)
+                asksWhereToSave = false
+                folderError = nil
+            } catch {
+                folderError = String(localized: "Could not save the selected download folder.")
             }
         }
     }

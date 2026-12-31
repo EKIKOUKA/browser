@@ -39,6 +39,10 @@ final class ContentBlocker {
         if store != nil { loadRuleList() }
     }
 
+    func waitForInitialRules() async {
+        if isEnabled, ruleList == nil { await loading?.value }
+    }
+
     /// Blocks trackers in a web view's pages from now on, and whenever the rule list changes.
     func attach(_ controller: WKUserContentController) {
         controllers.add(controller)
