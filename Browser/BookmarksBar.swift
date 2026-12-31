@@ -224,7 +224,7 @@ private struct BookmarkPrompts: ViewModifier {
             .onChange(of: prompt) { _, prompt in
                 guard let prompt else { return }
                 switch prompt {
-                case .newFolder: name = "New Folder"
+                case .newFolder: name = String(localized: "New Folder")
                 case .renameFolder(let id): name = bookmarks.folder(withID: id)?.title ?? ""
                 case .editBookmark(let id):
                     let bookmark = bookmarks.node(withID: id)?.bookmark
@@ -237,12 +237,13 @@ private struct BookmarkPrompts: ViewModifier {
 
     private var title: String {
         switch prompt {
-        case .newFolder: "New Folder"
-        case .renameFolder: "Rename Folder"
-        case .editBookmark: "Edit Bookmark"
+        case .newFolder: String(localized: "New Folder")
+        case .renameFolder: String(localized: "Rename Folder")
+        case .editBookmark: String(localized: "Edit Bookmark")
         case .delete(let ids):
-            ids.count == 1 ? "Delete “\(bookmarks.node(withID: ids[0])?.displayTitle ?? "Folder")”?"
-                : "Delete \(ids.count) Items?"
+            ids.count == 1
+                ? String(localized: "Delete “\(bookmarks.node(withID: ids[0])?.displayTitle ?? String(localized: "Folder"))”?")
+                : String(localized: "Delete \(ids.count) Items?")
         case nil: ""
         }
     }
@@ -250,8 +251,9 @@ private struct BookmarkPrompts: ViewModifier {
     private func message(for prompt: BookmarkPrompt) -> String? {
         guard case .delete(let ids) = prompt else { return nil }
         let count = ids.compactMap { bookmarks.node(withID: $0)?.folder }.reduce(0) { $0 + $1.allBookmarks.count }
-        return count == 1 ? "There’s a bookmark inside. You can keep it in the folder above."
-            : "There are \(count) bookmarks inside. You can keep them in the folder above."
+        return count == 1
+            ? String(localized: "There’s a bookmark inside. You can keep it in the folder above.")
+            : String(localized: "There are \(count) bookmarks inside. You can keep them in the folder above.")
     }
 
     @ViewBuilder

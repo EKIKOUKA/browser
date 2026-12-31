@@ -98,7 +98,7 @@ struct ExtensionSettings: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.zip, .folder, UTType(filenameExtension: "crx") ?? .data]
-        panel.message = "Choose an extension’s ZIP archive, CRX package, or folder."
+        panel.message = String(localized: "Choose an extension’s ZIP archive, CRX package, or folder.")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await store.install(fromFile: url, in: NSApp.keyWindow) }
     }
@@ -108,7 +108,7 @@ struct ExtensionSettings: View {
         while url.pathComponents.count > 1, url.pathExtension != "app" {
             url.deleteLastPathComponent()
         }
-        return "In " + url.deletingPathExtension().lastPathComponent
+        return String(localized: "In \(url.deletingPathExtension().lastPathComponent)")
     }
 }
 
@@ -173,11 +173,14 @@ private struct ExtensionRow: View {
 
     private var sourceDescription: String {
         switch record.source {
-        case .chromeWebStore: "From the Chrome Web Store"
-        case .file: "Installed from a file"
+        case .chromeWebStore: String(localized: "From the Chrome Web Store")
+        case .file: String(localized: "Installed from a file")
         case .app(let path):
-            "Safari extension in " + (path.split(separator: "/").first { $0.hasSuffix(".app") }
-                .map { String($0.dropLast(4)) } ?? "an app")
+            if let app = path.split(separator: "/").first(where: { $0.hasSuffix(".app") }) {
+                String(localized: "Safari extension in \(String(app.dropLast(4)))")
+            } else {
+                String(localized: "Safari extension in an app")
+            }
         }
     }
 }

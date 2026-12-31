@@ -339,7 +339,7 @@ enum ExtensionCompatibility: Sendable {
         case missingManifest
 
         var errorDescription: String? {
-            "The extension has no manifest.json."
+            String(localized: "The extension has no manifest.json.")
         }
     }
 

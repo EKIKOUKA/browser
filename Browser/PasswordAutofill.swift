@@ -161,6 +161,7 @@ final class PasswordMessageHandler: NSObject, WKScriptMessageHandler {
                                             origin: PasswordOrigin(message.frameInfo.securityOrigin)),
               let offer = passwords.offer(for: capture), !offering.contains(capture.account) else { return }
         offering.insert(capture.account)
+        
         Task {
             await ask(offer, capture, in: tab, passwords: passwords)
             offering.remove(capture.account)
@@ -171,23 +172,24 @@ final class PasswordMessageHandler: NSObject, WKScriptMessageHandler {
                      passwords: PasswordManager) async {
         let site = capture.origin.host
         let alert = NSAlert()
+        
         switch offer {
-        case .save:
-            alert.messageText = "Save your password for “\(site)”?"
-            alert.informativeText = "Browser keeps it in your keychain, and can fill it in when you sign in to "
-                + "this site again. You can see it in Settings ▸ Passwords."
-            alert.addButton(withTitle: "Save Password")
-        case .update:
-            alert.messageText = capture.username.isEmpty ? "Update your saved password for “\(site)”?"
-                : "Update the saved password for “\(capture.username)” on “\(site)”?"
-            alert.addButton(withTitle: "Update Password")
+            case .save:
+                alert.messageText = String(localized: "Save your password for “\(site)”?")
+                alert.informativeText = String(localized: "Browser keeps it in your keychain, and can fill it in when you sign in to this site again. You can see it in Settings ▸ Passwords.")
+                alert.addButton(withTitle: String(localized: "Save Password"))
+            case .update:
+                alert.messageText = capture.username.isEmpty ? String(localized: "Update your saved password for “\(site)”?")
+                    : String(localized: "Update the saved password for “\(capture.username)” on “\(site)”?")
+                alert.addButton(withTitle: String(localized: "Update Password"))
         }
-        alert.addButton(withTitle: "Not Now")
-        if offer == .save { alert.addButton(withTitle: "Never for This Website") }
+        alert.addButton(withTitle: String(localized: "Not Now"))
+        
+        if offer == .save { alert.addButton(withTitle: String(localized: "Never for This Website")) }
         switch await tab.present(alert) {
-        case .alertFirstButtonReturn?: try? passwords.save(capture)
-        case .alertThirdButtonReturn?: passwords.neverSave(on: capture.origin)
-        default: break
+            case .alertFirstButtonReturn?: try? passwords.save(capture)
+            case .alertThirdButtonReturn?: passwords.neverSave(on: capture.origin)
+            default: break
         }
     }
 }

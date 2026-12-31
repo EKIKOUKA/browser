@@ -12,8 +12,8 @@ enum NewTabPage: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .startPage: "Start Page"
-        case .blank: "Blank Page"
+        case .startPage: String(localized: "Start Page")
+        case .blank: String(localized: "Blank Page")
         }
     }
 }

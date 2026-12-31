@@ -155,10 +155,10 @@ private struct DownloadRow: View {
         switch item.state {
         case .downloading:
             guard item.totalBytes > 0 else { return completed }
-            return "\(completed) of \(item.totalBytes.formatted(.byteCount(style: .file)))"
+            return String(localized: "\(completed) of \(item.totalBytes.formatted(.byteCount(style: .file)))")
         case .finished: return completed
-        case .failed: return "Failed"
-        case .cancelled: return "Cancelled"
+        case .failed: return String(localized: "Failed")
+        case .cancelled: return String(localized: "Cancelled")
         }
     }
 }

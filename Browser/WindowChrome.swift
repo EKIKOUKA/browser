@@ -47,9 +47,9 @@ enum TabLayout: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-            case .compact: "Compact"
-            case .horizontal: "Horizontal"
-            case .vertical: "Vertical"
+            case .compact: String(localized: "Compact")
+            case .horizontal: String(localized: "Horizontal")
+            case .vertical: String(localized: "Vertical")
         }
     }
 

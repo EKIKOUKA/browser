@@ -1077,7 +1077,7 @@ struct TabHoverCard: View {
     }
 
     private var subtitle: String {
-        if tab.isNewTab { return "Start page" }
+        if tab.isNewTab { return String(localized: "Start page") }
         let host = tab.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 }
             ?? tab.url?.absoluteString ?? ""
         return tab.isLoading ? "\(host) · Loading…" : host

@@ -13,18 +13,18 @@ enum BookmarksBarVisibility: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .always: "Always Show"
-        case .newTabOnly: "Show Only on New Tabs"
-        case .never: "Never Show"
+        case .always: String(localized: "Always Show")
+        case .newTabOnly: String(localized: "Show Only on New Tabs")
+        case .never: String(localized: "Never Show")
         }
     }
 
     /// For the bookmarks bar's Show Bookmarks Bar menu.
     var shortTitle: String {
         switch self {
-        case .always: "Always"
-        case .newTabOnly: "Only on New Tabs"
-        case .never: "Never"
+        case .always: String(localized: "Always")
+        case .newTabOnly: String(localized: "Only on New Tabs")
+        case .never: String(localized: "Never")
         }
     }
 

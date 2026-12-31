@@ -127,17 +127,17 @@ struct HistoryView: View {
 
     private static func title(for day: Date) -> String {
         let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return "Today" }
-        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        if calendar.isDateInToday(day) { return String(localized: "Today") }
+        if calendar.isDateInYesterday(day) { return String(localized: "Yesterday") }
         return day.formatted(.dateTime.weekday(.wide).month(.wide).day().year())
     }
 
     private static func clearTitle(_ range: HistoryClearRange) -> String {
         switch range {
-        case .lastHour: "Clear history from the last hour?"
-        case .today: "Clear today’s history?"
-        case .todayAndYesterday: "Clear history from today and yesterday?"
-        case .all: "Clear all history?"
+        case .lastHour: String(localized: "Clear history from the last hour?")
+        case .today: String(localized: "Clear today’s history?")
+        case .todayAndYesterday: String(localized: "Clear history from today and yesterday?")
+        case .all: String(localized: "Clear all history?")
         }
     }
 }

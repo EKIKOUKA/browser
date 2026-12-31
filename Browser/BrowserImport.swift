@@ -76,15 +76,12 @@ enum ImportSource: String, CaseIterable, Identifiable, Sendable {
     /// Where the browser exports its passwords to a CSV file.
     var passwordExportHint: String {
         switch self {
-        case .safari: "In Safari, choose File ▸ Export ▸ Passwords, or in the Passwords app, File ▸ Export All "
-            + "Passwords."
-        case .chrome: "In Chrome, open chrome://password-manager/settings and choose Download File under Export "
-            + "Passwords."
-        case .arc: "In Arc, open arc://password-manager/settings and choose Download File under Export Passwords."
-        case .brave: "In Brave, open brave://password-manager/settings and choose Download File under Export "
-            + "Passwords."
-        case .edge: "In Edge, open edge://wallet/passwords, choose More ▸ Export Passwords."
-        case .firefox: "In Firefox, open about:logins, click ⋯ and choose Export Passwords."
+        case .safari: String(localized: "In Safari, choose File ▸ Export ▸ Passwords, or in the Passwords app, File ▸ Export All Passwords.")
+        case .chrome: String(localized: "In Chrome, open chrome://password-manager/settings and choose Download File under Export Passwords.")
+        case .arc: String(localized: "In Arc, open arc://password-manager/settings and choose Download File under Export Passwords.")
+        case .brave: String(localized: "In Brave, open brave://password-manager/settings and choose Download File under Export Passwords.")
+        case .edge: String(localized: "In Edge, open edge://wallet/passwords, choose More ▸ Export Passwords.")
+        case .firefox: String(localized: "In Firefox, open about:logins, click ⋯ and choose Export Passwords.")
         }
     }
 
@@ -135,8 +132,8 @@ enum ImportError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .needsFullDiskAccess: "Browser doesn’t have access to Safari’s data."
-        case .unreadable(let name): "Browser couldn’t read “\(name)”."
+        case .needsFullDiskAccess: String(localized: "Browser doesn’t have access to Safari’s data.")
+        case .unreadable(let name): String(localized: "Browser couldn’t read “\(name)”.")
         }
     }
 }

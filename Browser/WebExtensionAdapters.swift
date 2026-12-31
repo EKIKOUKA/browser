@@ -372,28 +372,28 @@ final class WebExtensionControllerDelegate: NSObject, WKWebExtensionControllerDe
 enum WebExtensionPrompts {
     static func confirmInstall(_ webExtension: WKWebExtension, in window: NSWindow?) async -> Bool {
         let alert = NSAlert()
-        alert.messageText = "Add “\(WebExtensionStore.name(of: webExtension))”?"
+        alert.messageText = String(localized: "Add “\(WebExtensionStore.name(of: webExtension))”?")
         let access = describe(webExtension.requestedPermissions, patterns: webExtension.allRequestedMatchPatterns)
-        var details = access.isEmpty ? ["It doesn’t need access to your data."]
-                                     : ["It can:"] + access.map { "• \($0)" }
+        var details = access.isEmpty ? [String(localized: "It doesn’t need access to your data.")]
+                                     : [String(localized: "It can:")] + access.map { "• \($0)" }
         if let description = webExtension.displayDescription, !description.isEmpty {
             details.insert(description + "\n", at: 0)
         }
         alert.informativeText = details.joined(separator: "\n")
         alert.icon = webExtension.icon(for: CGSize(width: 64, height: 64))
-        alert.addButton(withTitle: "Add Extension")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: String(localized: "Add Extension"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         return await present(alert, in: window) == .alertFirstButtonReturn
     }
 
     static func askForAccess(_ context: WKWebExtensionContext, to access: [String], in window: NSWindow?) async -> Bool {
         guard !access.isEmpty else { return true }
         let alert = NSAlert()
-        alert.messageText = "Allow “\(WebExtensionStore.name(of: context.webExtension))” to do more?"
-        alert.informativeText = (["It’s asking to:"] + access.map { "• \($0)" }).joined(separator: "\n")
+        alert.messageText = String(localized: "Allow “\(WebExtensionStore.name(of: context.webExtension))” to do more?")
+        alert.informativeText = ([String(localized: "It’s asking to:")] + access.map { "• \($0)" }).joined(separator: "\n")
         alert.icon = context.webExtension.icon(for: CGSize(width: 64, height: 64))
-        alert.addButton(withTitle: "Allow")
-        alert.addButton(withTitle: "Don’t Allow")
+        alert.addButton(withTitle: String(localized: "Allow"))
+        alert.addButton(withTitle: String(localized: "Don’t Allow"))
         return await present(alert, in: window ?? NSApp.keyWindow) == .alertFirstButtonReturn
     }
 
@@ -401,7 +401,7 @@ enum WebExtensionPrompts {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: String(localized: "OK"))
         _ = await present(alert, in: window)
     }
 
@@ -410,19 +410,19 @@ enum WebExtensionPrompts {
                          patterns: Set<WKWebExtension.MatchPattern>) -> [String] {
         var lines: [String] = []
         if patterns.contains(where: { $0.matchesAllHosts || $0.matchesAllURLs }) {
-            lines.append("Read and change all your data on all websites")
+            lines.append(String(localized: "Read and change all your data on all websites"))
         } else {
             let hosts = Set(patterns.compactMap(\.host)).sorted()
             if !hosts.isEmpty { lines.append(siteAccess(hosts)) }
         }
         let warnings: [(WKWebExtension.Permission, String)] = [
-            (.tabs, "Read your browsing history"),
-            (.webNavigation, "Read your browsing history"),
-            (.cookies, "Read and change cookies on the sites it can access"),
-            (.declarativeNetRequest, "Block content on any page"),
-            (.declarativeNetRequestWithHostAccess, "Block content on the sites it can access"),
-            (.clipboardWrite, "Change what you copy and paste"),
-            (.nativeMessaging, "Communicate with apps on your Mac"),
+            (.tabs, String(localized: "Read your browsing history")),
+            (.webNavigation, String(localized: "Read your browsing history")),
+            (.cookies, String(localized: "Read and change cookies on the sites it can access")),
+            (.declarativeNetRequest, String(localized: "Block content on any page")),
+            (.declarativeNetRequestWithHostAccess, String(localized: "Block content on the sites it can access")),
+            (.clipboardWrite, String(localized: "Change what you copy and paste")),
+            (.nativeMessaging, String(localized: "Communicate with apps on your Mac")),
         ]
         for (permission, line) in warnings where permissions.contains(permission) && !lines.contains(line) {
             lines.append(line)
@@ -433,8 +433,10 @@ enum WebExtensionPrompts {
     static func siteAccess(_ hosts: [String]) -> String {
         let hosts = hosts.map { $0.hasPrefix("*.") ? String($0.dropFirst(2)) : $0 }
         let named = hosts.prefix(4).joined(separator: ", ")
-        let more = hosts.count > 4 ? " and \(hosts.count - 4) more" : ""
-        return "Read and change your data on \(named)\(more)"
+        if hosts.count > 4 {
+            return String(localized: "Read and change your data on \(named) and \(hosts.count - 4) more")
+        }
+        return String(localized: "Read and change your data on \(named)")
     }
 
     private static func present(_ alert: NSAlert, in window: NSWindow?) async -> NSApplication.ModalResponse {

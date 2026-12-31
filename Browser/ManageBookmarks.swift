@@ -23,8 +23,8 @@ struct ManageBookmarksWindow: View {
     }
 
     private var title: String {
-        guard profiles.profiles.count > 1, let profile = profiles.profile(withID: profileID) else { return "Bookmarks" }
-        return "Bookmarks — \(profile.displayName)"
+        guard profiles.profiles.count > 1, let profile = profiles.profile(withID: profileID) else { return String(localized: "Bookmarks") }
+        return String(localized: "Bookmarks — \(profile.displayName)")
     }
 
     var body: some View {
@@ -102,10 +102,10 @@ private struct BookmarkOutline: NSViewRepresentable {
         let coordinator = context.coordinator
         let outline = BookmarkOutlineView()
         let name = NSTableColumn(identifier: .nameColumn)
-        name.title = "Name"
+        name.title = String(localized: "Name")
         name.width = 300
         let address = NSTableColumn(identifier: .addressColumn)
-        address.title = "Address"
+        address.title = String(localized: "Address")
         address.width = 320
         outline.addTableColumn(name)
         outline.addTableColumn(address)
@@ -282,7 +282,7 @@ private struct BookmarkOutline: NSViewRepresentable {
                 cell.icon?.rootView = AnyView(SiteIcon(url: bookmark.url, size: 16))
             case .folder(let folder):
                 let count = folder.allBookmarks.count
-                cell.show(isName ? folder.displayTitle : count == 1 ? "1 bookmark" : "\(count) bookmarks",
+                cell.show(isName ? folder.displayTitle : count == 1 ? String(localized: "1 bookmark") : String(localized: "\(count) bookmarks"),
                           isEditable: isName, isSecondary: !isName)
                 cell.icon?.rootView = AnyView(Image(systemName: "folder").foregroundStyle(.secondary))
             }
@@ -405,7 +405,7 @@ private struct BookmarkOutline: NSViewRepresentable {
             guard let outlineView else { return }
             let row = outlineView.clickedRow
             guard row >= 0, let item = outlineView.item(atRow: row) as? Item, let node = nodesByID[item.id] else {
-                menu.addItem(ActionMenuItem("New Folder…") { [weak self] in self?.parent.newFolder(nil) })
+                menu.addItem(ActionMenuItem(String(localized: "New Folder…")) { [weak self] in self?.parent.newFolder(nil) })
                 return
             }
             if !outlineView.selectedRowIndexes.contains(row) {
@@ -415,40 +415,40 @@ private struct BookmarkOutline: NSViewRepresentable {
             switch node {
             case .bookmark(let bookmark):
                 let urls = ids.compactMap { nodesByID[$0]?.bookmark?.url }
-                menu.addItem(ActionMenuItem(urls.count > 1 ? "Open in New Tabs" : "Open in New Tab") { [weak self] in
+                menu.addItem(ActionMenuItem(urls.count > 1 ? String(localized: "Open in New Tabs") : String(localized: "Open in New Tab")) { [weak self] in
                     self?.parent.open(urls, .newTab)
                 })
-                menu.addItem(ActionMenuItem("Open in New Window") { [weak self] in
+                menu.addItem(ActionMenuItem(String(localized: "Open in New Window")) { [weak self] in
                     self?.parent.open(urls, .newWindow)
                 })
-                menu.addItem(ActionMenuItem("Open in Private Window") { [weak self] in
+                menu.addItem(ActionMenuItem(String(localized: "Open in Private Window")) { [weak self] in
                     self?.parent.open(urls, .privateWindow)
                 })
                 menu.addItem(.separator())
-                menu.addItem(ActionMenuItem("Rename") { [weak outlineView] in
+                menu.addItem(ActionMenuItem(String(localized: "Rename")) { [weak outlineView] in
                     outlineView?.editColumn(0, row: row, with: nil, select: true)
                 })
-                menu.addItem(ActionMenuItem("Edit Address") { [weak outlineView] in
+                menu.addItem(ActionMenuItem(String(localized: "Edit Address")) { [weak outlineView] in
                     outlineView?.editColumn(1, row: row, with: nil, select: true)
                 })
-                menu.addItem(ActionMenuItem("Copy Link") {
+                menu.addItem(ActionMenuItem(String(localized: "Copy Link")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(bookmark.url.absoluteString, forType: .string)
                 })
             case .folder(let folder):
-                menu.addItem(ActionMenuItem("Open All in Tabs") { [weak self] in
+                menu.addItem(ActionMenuItem(String(localized: "Open All in Tabs")) { [weak self] in
                     self?.parent.open(folder.allBookmarks.map(\.url), .newTab)
                 })
                 menu.addItem(.separator())
-                menu.addItem(ActionMenuItem("Rename") { [weak outlineView] in
+                menu.addItem(ActionMenuItem(String(localized: "Rename")) { [weak outlineView] in
                     outlineView?.editColumn(0, row: row, with: nil, select: true)
                 })
-                menu.addItem(ActionMenuItem("New Folder Inside…") { [weak self] in
+                menu.addItem(ActionMenuItem(String(localized: "New Folder Inside…")) { [weak self] in
                     self?.parent.newFolder(folder.id)
                 })
             }
             menu.addItem(.separator())
-            menu.addItem(ActionMenuItem("Delete") { [weak self] in self?.parent.delete(ids) })
+            menu.addItem(ActionMenuItem(String(localized: "Delete")) { [weak self] in self?.parent.delete(ids) })
         }
     }
 }

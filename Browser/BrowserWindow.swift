@@ -597,11 +597,11 @@ struct BrowserWindow: View {
                 if let tab, tab.canNavigateBack || tab.canGoForward {
                     HStack(spacing: 0) {
                         if tab.canNavigateBack {
-                            compactHistoryButton("chevron.left", help: "Back (⌘[)",
+                            compactHistoryButton("chevron.left", help: String(localized: "Back (⌘[)"),
                                                  history: Array(tab.backList.reversed())) { browser.goBack() }
                         }
                         if tab.canGoForward {
-                            compactHistoryButton("chevron.right", help: "Forward (⌘])",
+                            compactHistoryButton("chevron.right", help: String(localized: "Forward (⌘])"),
                                                  history: tab.forwardList) { browser.goForward() }
                         }
                     }
@@ -807,17 +807,16 @@ struct BrowserWindow: View {
     private var privateLabel: some View {
         let opener = browser.openerProfileID != nil && profiles.profiles.count > 1 ? profile.displayName : nil
 
-        return Label(opener.map { "Private · \($0)" } ?? "Private", systemImage: "eyeglasses")
+        return Label(opener.map { String(localized: "Private · \($0)") } ?? String(localized: "Private"), systemImage: "eyeglasses")
             .font(.system(size: 12, weight: .semibold))
             .lineLimit(1)
             .foregroundStyle(accent)
             .padding(.horizontal, 10)
             .frame(height: 34)
             .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .help(opener.map { "Private Window, opened from \($0): history, cookies, and website data aren’t kept "
-                                + "after it closes" }
-                  ?? "Private Window: history, cookies, and website data aren’t kept after it closes")
-            .accessibilityLabel(opener.map { "Private Window, opened from \($0)" } ?? "Private Window")
+            .help(opener.map { String(localized: "Private Window, opened from \($0): history, cookies, and website data aren’t kept after it closes") }
+                  ?? String(localized: "Private Window: history, cookies, and website data aren’t kept after it closes"))
+            .accessibilityLabel(opener.map { String(localized: "Private Window, opened from \($0)") } ?? String(localized: "Private Window"))
     }
 
     /// Shows whether trackers are blocked on the page's site, and turns blocking off for the site. A private window

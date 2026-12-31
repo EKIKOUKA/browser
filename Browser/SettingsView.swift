@@ -653,11 +653,11 @@ private struct ICloudSyncSection: View {
 
     private var statusText: String {
         switch sync.status {
-        case .unavailable: "This build isn’t signed for iCloud."
-        case .off: "Each profile’s bookmarks and tabs stay on this Mac."
-        case .syncing: "Syncing…"
-        case .upToDate(let date): "Up to date, \(date.formatted(.relative(presentation: .named)))."
-        case .failed(let message): "Couldn’t sync: \(message)"
+        case .unavailable: String(localized: "This build isn’t signed for iCloud.")
+        case .off: String(localized: "Each profile’s bookmarks and tabs stay on this Mac.")
+        case .syncing: String(localized: "Syncing…")
+        case .upToDate(let date): String(localized: "Up to date, \(date.formatted(.relative(presentation: .named))).")
+        case .failed(let message): String(localized: "Couldn’t sync: \(message)")
         }
     }
 }

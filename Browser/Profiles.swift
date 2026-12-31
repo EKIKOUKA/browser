@@ -75,7 +75,7 @@ struct BrowserProfile: Identifiable, Codable, Hashable, Sendable {
 
     var displayName: String {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "Untitled Profile" : name
+        return name.isEmpty ? String(localized: "Untitled Profile") : name
     }
 
     var initial: String {
@@ -376,7 +376,7 @@ final class ProfileStore {
         let used = Set(profiles.map(\.color))
         let color = ProfileColor.presets.first { !used.contains($0) }
             ?? ProfileColor.presets[profiles.count % ProfileColor.presets.count]
-        return BrowserProfile(name: "Profile \(profiles.count + 1)", color: color)
+        return BrowserProfile(name: String(localized: "Profile \(profiles.count + 1)"), color: color)
     }
 
     /// Adds a new profile, or saves changes to an existing one's name, color, and icon.

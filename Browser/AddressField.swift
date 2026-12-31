@@ -34,14 +34,14 @@ struct AddressField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 13)
-        field.placeholderString = "Search or enter address"
+        field.placeholderString = String(localized: "Search or enter address")
         field.usesSingleLineMode = true
         field.lineBreakMode = .byTruncatingTail
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        field.setAccessibilityLabel("Address and search")
+        field.setAccessibilityLabel(String(localized: "Address and search"))
         field.delegate = context.coordinator
         field.didBecomeFocused = { [weak coordinator = context.coordinator] in
             coordinator?.setFocused(true)

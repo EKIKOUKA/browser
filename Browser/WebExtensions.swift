@@ -148,7 +148,7 @@ final class WebExtensionStore {
             let staged = try stage(archive: archive)
             try await install(from: staged, id: storeID, source: .chromeWebStore(id: storeID), in: window)
         } catch {
-            await WebExtensionPrompts.showError(error, title: "Couldn’t add the extension", in: window)
+            await WebExtensionPrompts.showError(error, title: String(localized: "Couldn’t add the extension"), in: window)
         }
     }
 
@@ -164,7 +164,7 @@ final class WebExtensionStore {
             }
             try await install(from: staged, id: UUID().uuidString, source: .file, in: window)
         } catch {
-            await WebExtensionPrompts.showError(error, title: "Couldn’t add the extension", in: window)
+            await WebExtensionPrompts.showError(error, title: String(localized: "Couldn’t add the extension"), in: window)
         }
     }
 
@@ -176,7 +176,7 @@ final class WebExtensionStore {
             let id = installed.first { $0.source == .app(bundlePath: bundleURL.path) }?.id ?? UUID().uuidString
             try await add(webExtension, id: id, source: .app(bundlePath: bundleURL.path), in: window)
         } catch {
-            await WebExtensionPrompts.showError(error, title: "Couldn’t add the extension", in: window)
+            await WebExtensionPrompts.showError(error, title: String(localized: "Couldn’t add the extension"), in: window)
         }
     }
 

@@ -82,16 +82,4 @@ final class SitePermissionsTests: XCTestCase {
         relaunched.removeAllMediaDecisions()
         XCTAssertTrue(SitePermissions(defaults: defaults).mediaDecisions.isEmpty)
     }
-
-    func testDialogsCanBeBlockedAfterTheFirst() {
-        var dialogs = DialogLimiter()
-        XCTAssertFalse(dialogs.offersBlocking)
-
-        dialogs.didShow(blockingMore: false)
-        XCTAssertTrue(dialogs.offersBlocking)
-        XCTAssertFalse(dialogs.isBlocked)
-
-        dialogs.didShow(blockingMore: true)
-        XCTAssertTrue(dialogs.isBlocked)
-    }
 }

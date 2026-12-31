@@ -17,9 +17,9 @@ enum ChromeWebStore {
 
         var errorDescription: String? {
             switch self {
-            case .notAPackage: "The file isn’t an extension package."
-            case .unsupportedVersion(let version): "The extension package uses an unknown format (version \(version))."
-            case .truncated: "The extension package is incomplete."
+            case .notAPackage: String(localized: "The file isn’t an extension package.")
+            case .unsupportedVersion(let version): String(localized: "The extension package uses an unknown format (version \(version)).")
+            case .truncated: String(localized: "The extension package is incomplete.")
             }
         }
     }

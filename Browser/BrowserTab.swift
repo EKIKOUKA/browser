@@ -340,7 +340,7 @@ final class BrowserTab: Identifiable {
 
     var title: String {
         if !pageTitle.isEmpty { return pageTitle }
-        return url?.host() ?? "New Tab"
+        return url?.host() ?? String(localized: "New Tab")
     }
 
     var host: String? {

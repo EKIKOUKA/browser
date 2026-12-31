@@ -64,35 +64,33 @@ struct PageLoadError: Equatable {
 
     var title: String {
         switch kind {
-        case .offline: "You Are Not Connected to the Internet"
-        case .serverNotFound: "Can’t Find the Server"
-        case .cannotConnect: "Can’t Connect to the Server"
-        case .timedOut: "The Server Isn’t Responding"
-        case .invalidCertificate: "This Connection Isn’t Private"
-        case .secureConnectionFailed: "Can’t Establish a Secure Connection"
-        case .crashed: "This Page Keeps Crashing"
-        case .other: "Can’t Open This Page"
+        case .offline: String(localized: "You Are Not Connected to the Internet")
+        case .serverNotFound: String(localized: "Can’t Find the Server")
+        case .cannotConnect: String(localized: "Can’t Connect to the Server")
+        case .timedOut: String(localized: "The Server Isn’t Responding")
+        case .invalidCertificate: String(localized: "This Connection Isn’t Private")
+        case .secureConnectionFailed: String(localized: "Can’t Establish a Secure Connection")
+        case .crashed: String(localized: "This Page Keeps Crashing")
+        case .other: String(localized: "Can’t Open This Page")
         }
     }
 
     var message: String {
         switch kind {
         case .offline:
-            "This page can’t be shown because your Mac isn’t connected to the internet."
+            String(localized: "This page can’t be shown because your Mac isn’t connected to the internet.")
         case .serverNotFound:
-            "Browser can’t open the page because it can’t find the server “\(host)”."
+            String(localized: "Browser can’t open the page because it can’t find the server “\(host)”.")
         case .cannotConnect:
-            "Browser can’t open the page because it can’t connect to the server “\(host)”."
+            String(localized: "Browser can’t open the page because it can’t connect to the server “\(host)”.")
         case .timedOut:
-            "“\(host)” took too long to respond."
+            String(localized: "“\(host)” took too long to respond.")
         case .invalidCertificate:
-            "The certificate for “\(host)” isn’t valid. The site may be impersonating “\(host)” to steal "
-                + "your personal or financial information, so Browser won’t open it."
+            String(localized: "The certificate for “\(host)” isn’t valid. The site may be impersonating “\(host)” to steal your personal or financial information, so Browser won’t open it.")
         case .secureConnectionFailed:
-            "Browser can’t establish a secure connection to the server “\(host)”."
+            String(localized: "Browser can’t establish a secure connection to the server “\(host)”.")
         case .crashed:
-            "A problem with the page on “\(host)” made it close more than once, so Browser stopped reloading it. "
-                + "It may need a feature WebKit doesn’t have; you can open it in another browser."
+            String(localized: "A problem with the page on “\(host)” made it close more than once, so Browser stopped reloading it. It may need a feature WebKit doesn’t have; you can open it in another browser.")
         case .other(let description):
             description
         }

@@ -76,8 +76,7 @@ final class BrowserImportModel {
             }
             guard !sourceProfiles.isEmpty else {
                 sourceFolder = nil
-                phase = .failed("No \(source.shortTitle) bookmarks or history were found there. Choose the folder "
-                                + "Browser opens to, ~/\(source.dataFolderPath).")
+                phase = .failed(String(localized: "No \(source.shortTitle) bookmarks or history were found there. Choose the folder Browser opens to, ~/\(source.dataFolderPath)."))
                 return
             }
             if sourceProfiles.count > 1, phase != .choosingSourceProfile {
@@ -98,9 +97,8 @@ final class BrowserImportModel {
     /// For Safari without Full Disk Access: imports what Safari exported instead.
     func chooseExportedData(into profiles: ProfileStore) async {
         let panel = NSOpenPanel()
-        panel.message = "In Safari, choose File ▸ Export Browsing Data to File, and open the ZIP file it saves. "
-            + "Then choose the folder it unzips to, or the Bookmarks.html file in it."
-        panel.prompt = "Import"
+        panel.message = String(localized: "In Safari, choose File ▸ Export Browsing Data to File, and open the ZIP file it saves. Then choose the folder it unzips to, or the Bookmarks.html file in it.")
+        panel.prompt = String(localized: "Import")
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowedContentTypes = [.folder, .html, .json]
@@ -126,9 +124,13 @@ final class BrowserImportModel {
         var summary = ImportSummary()
 
         if importsBookmarks || importsHistory {
-            let what = importsBookmarks && importsHistory ? "bookmarks and history"
-                : importsBookmarks ? "bookmarks" : "history"
-            advance("Reading \(source.shortTitle)’s \(what)…")
+            if importsBookmarks && importsHistory {
+                advance(String(localized: "Reading \(source.shortTitle)’s bookmarks and history…"))
+            } else if importsBookmarks {
+                advance(String(localized: "Reading \(source.shortTitle)’s bookmarks…"))
+            } else {
+                advance(String(localized: "Reading \(source.shortTitle)’s history…"))
+            }
             let data: ImportedData
             do {
                 if let exportedData {
@@ -145,16 +147,16 @@ final class BrowserImportModel {
                 return
             } catch {
                 sourceFolder = nil
-                phase = .failed("Browser couldn’t read \(source.shortTitle)’s data. \(error.localizedDescription)")
+                phase = .failed(String(localized: "Browser couldn’t read \(source.shortTitle)’s data. \(error.localizedDescription)"))
                 return
             }
             if importsBookmarks {
-                advance("Adding bookmarks…")
+                advance(String(localized: "Adding bookmarks…"))
                 summary.bookmarksFound = data.bookmarks.count
                 summary.bookmarksAdded = profile.bookmarks.add(contentsOf: data.bookmarks)
             }
             if importsHistory {
-                advance("Adding history…")
+                advance(String(localized: "Adding history…"))
                 summary.visitsFound = data.visits.count
                 summary.visitsAdded = await profile.history.importVisits(data.visits.map {
                     HistoryVisit(url: $0.url, title: $0.title, date: $0.date)
@@ -163,13 +165,12 @@ final class BrowserImportModel {
         }
 
         if importsPasswords, let passwordFile {
-            advance("Saving passwords to your keychain…")
+            advance(String(localized: "Saving passwords to your keychain…"))
             let parsed: PasswordCSV
             do {
                 parsed = try await Self.readPasswords(at: passwordFile)
             } catch {
-                phase = .failed("Browser couldn’t read “\(passwordFile.lastPathComponent)”. "
-                                + "\(error.localizedDescription)")
+                phase = .failed(String(localized: "Browser couldn’t read “\(passwordFile.lastPathComponent)”. \(error.localizedDescription)"))
                 return
             }
             summary.passwords = profile.passwords.importPasswords(parsed.passwords.map { ($0.account, $0.password) })
@@ -187,12 +188,9 @@ final class BrowserImportModel {
     private func askForFolderAccess() -> URL? {
         let panel = NSOpenPanel()
         panel.message = source.kind == .safari
-            ? "Browser can only read files you give it access to. Choose Allow to let it read Safari’s bookmarks "
-                + "and history in this folder. Browser doesn’t change them."
-            : "Browser can only read files you give it access to. Choose Allow to let it read \(source.shortTitle)’s "
-                + "bookmarks and history in this folder, where \(source.shortTitle) keeps them. Browser doesn’t "
-                + "change them."
-        panel.prompt = "Allow"
+            ? String(localized: "Browser can only read files you give it access to. Choose Allow to let it read Safari’s bookmarks and history in this folder. Browser doesn’t change them.")
+            : String(localized: "Browser can only read files you give it access to. Choose Allow to let it read \(source.shortTitle)’s bookmarks and history in this folder, where \(source.shortTitle) keeps them. Browser doesn’t change them.")
+        panel.prompt = String(localized: "Allow")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
@@ -204,8 +202,8 @@ final class BrowserImportModel {
 
     private func askForPasswordFile() -> URL? {
         let panel = NSOpenPanel()
-        panel.message = "Choose the passwords CSV file you exported. \(source.passwordExportHint)"
-        panel.prompt = "Import Passwords"
+        panel.message = String(localized: "Choose the passwords CSV file you exported. \(source.passwordExportHint)")
+        panel.prompt = String(localized: "Import Passwords")
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.directoryURL = BrowserImporter.homeDirectory.appending(path: "Downloads", directoryHint: .isDirectory)
@@ -399,17 +397,15 @@ struct BrowserImportView: View {
     private func finished(_ summary: ImportSummary) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if model.importsBookmarks {
-                summaryLine("star", summary.bookmarksFound == 0 ? "No bookmarks were found."
-                            : "Added \(summary.bookmarksAdded) of \(summary.bookmarksFound) bookmarks; the rest "
-                                + "were already bookmarked.",
-                            short: "Added \(summary.bookmarksAdded) bookmarks.",
+                summaryLine("star", summary.bookmarksFound == 0 ? String(localized: "No bookmarks were found.")
+                            : String(localized: "Added \(summary.bookmarksAdded) of \(summary.bookmarksFound) bookmarks; the rest were already bookmarked."),
+                            short: String(localized: "Added \(summary.bookmarksAdded) bookmarks."),
                             isShort: summary.bookmarksAdded == summary.bookmarksFound)
             }
             if model.importsHistory {
-                summaryLine("clock", summary.visitsFound == 0 ? "No history from the last 90 days was found."
-                            : "Added \(summary.visitsAdded) of \(summary.visitsFound) visits from the last 90 days; "
-                                + "the rest were already in history.",
-                            short: "Added \(summary.visitsAdded) visits from the last 90 days.",
+                summaryLine("clock", summary.visitsFound == 0 ? String(localized: "No history from the last 90 days was found.")
+                            : String(localized: "Added \(summary.visitsAdded) of \(summary.visitsFound) visits from the last 90 days; the rest were already in history."),
+                            short: String(localized: "Added \(summary.visitsAdded) visits from the last 90 days."),
                             isShort: summary.visitsAdded == summary.visitsFound)
             }
             if let passwords = summary.passwords {
@@ -439,16 +435,18 @@ struct BrowserImportView: View {
     }
 
     private func passwordSummary(_ result: PasswordManager.ImportResult, skipped: Int) -> String {
-        var parts = ["Saved \(result.added) \(result.added == 1 ? "password" : "passwords") to your keychain."]
+        let saved = result.added == 1
+            ? String(localized: "Saved 1 password to your keychain.")
+            : String(localized: "Saved \(result.added) passwords to your keychain.")
+        var parts = [saved]
         if result.alreadySaved > 0 {
-            parts.append("\(result.alreadySaved) were already saved, and kept their saved password.")
+            parts.append(String(localized: "\(result.alreadySaved) were already saved, and kept their saved password."))
         }
         if skipped > 0 {
-            parts.append("\(skipped) weren’t imported, since they weren’t for secure (HTTPS) sites or had no "
-                         + "password.")
+            parts.append(String(localized: "\(skipped) weren’t imported, since they weren’t for secure (HTTPS) sites or had no password."))
         }
         if result.failed > 0 {
-            parts.append("\(result.failed) couldn’t be saved.")
+            parts.append(String(localized: "\(result.failed) couldn’t be saved."))
         }
         return parts.joined(separator: " ")
     }

@@ -4,14 +4,32 @@
     "" : {
 
     },
+    "“%@” took too long to respond." : {
+
+    },
     "%@ has more than one profile. Which one do you want to import from?" : {
 
+    },
+    "%@ of %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ of %2$@"
+          }
+        }
+      }
     },
     "%@ Profile" : {
 
     },
+    "%lld bookmarks" : {
+
+    },
+    "%lld couldn’t be saved." : {
+
+    },
     "%lld minutes" : {
-      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -21,8 +39,16 @@
         }
       }
     },
+    "%lld were already saved, and kept their saved password." : {
+
+    },
+    "%lld weren’t imported, since they weren’t for secure (HTTPS) sites or had no password." : {
+
+    },
+    "1 bookmark" : {
+
+    },
     "1 minute" : {
-      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -32,16 +58,151 @@
         }
       }
     },
+    "A problem with the page on “%@” made it close more than once, so Browser stopped reloading it. It may need a feature WebKit doesn’t have; you can open it in another browser." : {
+
+    },
     "A ZIP archive, a CRX package, or an unpacked extension folder." : {
 
     },
+    "Actual Size" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実際のサイズ"
+          }
+        }
+      }
+    },
+    "Add" : {
+
+    },
+    "Add “%@”?" : {
+
+    },
+    "Add Bookmark for This Page" : {
+
+    },
+    "Add Extension" : {
+
+    },
+    "Add Profile" : {
+
+    },
+    "Add Profile…" : {
+
+    },
+    "Add this extension to Browser" : {
+
+    },
+    "Add to Browser" : {
+
+    },
+    "Added" : {
+
+    },
+    "Added %lld bookmarks." : {
+
+    },
+    "Added %lld of %lld bookmarks; the rest were already bookmarked." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Added %1$lld of %2$lld bookmarks; the rest were already bookmarked."
+          }
+        }
+      }
+    },
+    "Added %lld of %lld visits from the last 90 days; the rest were already in history." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Added %1$lld of %2$lld visits from the last 90 days; the rest were already in history."
+          }
+        }
+      }
+    },
+    "Added %lld visits from the last 90 days." : {
+
+    },
+    "Adding bookmarks…" : {
+
+    },
+    "Adding history…" : {
+
+    },
+    "Adding…" : {
+
+    },
+    "Address" : {
+
+    },
+    "Address and search" : {
+
+    },
+    "All Bookmarks" : {
+
+    },
+    "All History" : {
+
+    },
+    "All Time" : {
+
+    },
     "Allow" : {
+
+    },
+    "Allow “%@” to do more?" : {
+
+    },
+    "Allow “%@” to download files?" : {
+
+    },
+    "Allow “%@” to use your camera and microphone?" : {
+
+    },
+    "Allow “%@” to use your camera?" : {
+
+    },
+    "Allow “%@” to use your microphone?" : {
+
+    },
+    "Allow this page to download files?" : {
+
+    },
+    "Allow…" : {
+
+    },
+    "Always" : {
+
+    },
+    "Always Show" : {
+
+    },
+    "Appearance" : {
 
     },
     "Ask" : {
 
     },
     "Ask where to save each download" : {
+
+    },
+    "Back" : {
+
+    },
+    "Back (⌘[)" : {
+
+    },
+    "Blank Page" : {
+
+    },
+    "Block content on any page" : {
+
+    },
+    "Block content on the sites it can access" : {
 
     },
     "Block trackers" : {
@@ -56,10 +217,79 @@
     "Bookmark pages with ⌘D or the star in the address bar." : {
 
     },
+    "Bookmark This Page" : {
+
+    },
+    "Bookmark This Page (⌘D)" : {
+
+    },
+    "Bookmark This Page…" : {
+
+    },
+    "Bookmarks" : {
+
+    },
+    "Bookmarks — %@" : {
+
+    },
     "Bookmarks appear here" : {
 
     },
+    "Bookmarks bar" : {
+
+    },
+    "Bookmarks Bar" : {
+
+    },
     "Bookmarks, history, and passwords from Safari, Chrome, Arc, Brave, Edge, or Firefox." : {
+
+    },
+    "Browser can only read files you give it access to. Choose Allow to let it read %@’s bookmarks and history in this folder, where %@ keeps them. Browser doesn’t change them." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Browser can only read files you give it access to. Choose Allow to let it read %1$@’s bookmarks and history in this folder, where %2$@ keeps them. Browser doesn’t change them."
+          }
+        }
+      }
+    },
+    "Browser can only read files you give it access to. Choose Allow to let it read Safari’s bookmarks and history in this folder. Browser doesn’t change them." : {
+
+    },
+    "Browser can’t establish a secure connection to the server “%@”." : {
+
+    },
+    "Browser can’t open the page because it can’t connect to the server “%@”." : {
+
+    },
+    "Browser can’t open the page because it can’t find the server “%@”." : {
+
+    },
+    "Browser couldn’t read “%@”." : {
+
+    },
+    "Browser couldn’t read “%@”. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Browser couldn’t read “%1$@”. %2$@"
+          }
+        }
+      }
+    },
+    "Browser couldn’t read %@’s data. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Browser couldn’t read %1$@’s data. %2$@"
+          }
+        }
+      }
+    },
+    "Browser doesn’t have access to Safari’s data." : {
 
     },
     "Browser is your default web browser." : {
@@ -68,34 +298,266 @@
     "Browser isn’t allowed to use your passkeys. You can allow it in System Settings." : {
 
     },
+    "Browser keeps it in your keychain, and can fill it in when you sign in to this site again. You can see it in Settings ▸ Passwords." : {
+
+    },
+    "Cache" : {
+
+    },
+    "Cached images and files" : {
+
+    },
+    "Can’t Connect to the Server" : {
+
+    },
+    "Can’t Establish a Secure Connection" : {
+
+    },
+    "Can’t Find the Server" : {
+
+    },
+    "Can’t Open This Page" : {
+
+    },
+    "Cancel" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセル"
+          }
+        }
+      }
+    },
+    "Cancel %@" : {
+
+    },
+    "Cancel Download" : {
+
+    },
+    "Cancelled" : {
+
+    },
+    "Change what you copy and paste" : {
+
+    },
+    "Check for updates automatically" : {
+
+    },
+    "Check for Updates…" : {
+
+    },
+    "Check Now" : {
+
+    },
+    "Checking…" : {
+
+    },
+    "Choose an extension’s ZIP archive, CRX package, or folder." : {
+
+    },
+    "Choose Exported Data…" : {
+
+    },
+    "Choose Folder…" : {
+
+    },
+    "Choose the passwords CSV file you exported. %@" : {
+
+    },
+    "Choose…" : {
+
+    },
     "Chrome Web Store" : {
+
+    },
+    "Clear" : {
+
+    },
+    "Clear all history?" : {
+
+    },
+    "Clear History" : {
 
     },
     "Clear History and Website Data" : {
 
     },
+    "Clear History and Website Data…" : {
+
+    },
+    "Clear history from the last hour?" : {
+
+    },
+    "Clear history from today and yesterday?" : {
+
+    },
+    "Clear today’s history?" : {
+
+    },
+    "Clear:" : {
+
+    },
+    "Clear…" : {
+
+    },
+    "Close %@" : {
+
+    },
+    "Close Other Tabs" : {
+
+    },
+    "Close Tab" : {
+
+    },
+    "Close Tab (⌘W)" : {
+
+    },
+    "Close Tabs to the Right" : {
+
+    },
+    "Close Window" : {
+
+    },
     "Color" : {
+
+    },
+    "Communicate with apps on your Mac" : {
+
+    },
+    "Compact" : {
+
+    },
+    "Cookies" : {
 
     },
     "Cookies and website data" : {
 
     },
+    "Copy Address" : {
+
+    },
+    "Copy Link" : {
+
+    },
+    "Copy Password" : {
+
+    },
+    "Could not save the selected download folder." : {
+
+    },
+    "Couldn’t add the extension" : {
+
+    },
+    "Couldn’t sync: %@" : {
+
+    },
+    "Create" : {
+
+    },
+    "Custom Color" : {
+
+    },
+    "Cycle to Next Tab" : {
+
+    },
+    "Cycle to Previous Tab" : {
+
+    },
     "Default" : {
+
+    },
+    "Default web browser" : {
+
+    },
+    "Delete" : {
+
+    },
+    "Delete “%@”?" : {
+
+    },
+    "Delete %lld Items?" : {
+
+    },
+    "Delete CSV File" : {
+
+    },
+    "Delete Everything" : {
+
+    },
+    "Delete Profile" : {
+
+    },
+    "Delete Profile…" : {
+
+    },
+    "Delete the “%@” profile?" : {
+
+    },
+    "Develop" : {
 
     },
     "Don’t Allow" : {
 
     },
+    "Done" : {
+
+    },
+    "Double-click to open" : {
+
+    },
+    "Download and install updates automatically" : {
+
+    },
+    "Download location" : {
+
+    },
     "Downloads" : {
+
+    },
+    "Drop Here to Pin" : {
+
+    },
+    "Duplicate" : {
+
+    },
+    "Each profile’s bookmarks and tabs stay on this Mac." : {
+
+    },
+    "Edit Address" : {
+
+    },
+    "Edit Bookmark" : {
+
+    },
+    "Edit Bookmark (⌘D)" : {
+
+    },
+    "Edit Bookmark…" : {
+
+    },
+    "Edit Profile" : {
+
+    },
+    "Edit…" : {
 
     },
     "Emoji" : {
 
     },
+    "Emoji & Symbols" : {
+
+    },
     "Empty" : {
 
     },
+    "Enabled" : {
+
+    },
     "Every site is told it’s in Safari." : {
+
+    },
+    "Extensions" : {
 
     },
     "Extensions add features to Browser, like blocking ads or managing passwords." : {
@@ -107,16 +569,142 @@
     "Extensions from the Chrome Web Store update every day." : {
 
     },
+    "Failed" : {
+
+    },
+    "Fill “%@”" : {
+
+    },
+    "Fill Password" : {
+
+    },
+    "Fill saved password" : {
+
+    },
+    "Fill Saved Password" : {
+
+    },
+    "Find in Page" : {
+
+    },
+    "Find Next" : {
+
+    },
+    "Find Previous" : {
+
+    },
+    "Find…" : {
+
+    },
+    "Focus address and search" : {
+
+    },
+    "Folder" : {
+
+    },
+    "Folder unavailable" : {
+
+    },
+    "Forward" : {
+
+    },
+    "Forward (⌘])" : {
+
+    },
+    "From the Chrome Web Store" : {
+
+    },
+    "General" : {
+
+    },
     "Get Extensions" : {
 
     },
+    "Get Extensions…" : {
+
+    },
+    "Good afternoon" : {
+
+    },
+    "Good evening" : {
+
+    },
+    "Good morning" : {
+
+    },
+    "Good night" : {
+
+    },
+    "Hide Bookmarks Bar" : {
+
+    },
+    "Hide Password" : {
+
+    },
+    "Hide Tabs" : {
+
+    },
     "History" : {
+
+    },
+    "History and website data" : {
+
+    },
+    "Horizontal" : {
+
+    },
+    "iCloud" : {
+
+    },
+    "Icon" : {
+
+    },
+    "Identify as" : {
+
+    },
+    "Import" : {
 
     },
     "Import from another browser" : {
 
     },
     "Import From Another Browser" : {
+
+    },
+    "Import From Browser…" : {
+
+    },
+    "Import into" : {
+
+    },
+    "Import Passwords" : {
+
+    },
+    "Import…" : {
+
+    },
+    "In %@" : {
+
+    },
+    "In Arc, open arc://password-manager/settings and choose Download File under Export Passwords." : {
+
+    },
+    "In Brave, open brave://password-manager/settings and choose Download File under Export Passwords." : {
+
+    },
+    "In Chrome, open chrome://password-manager/settings and choose Download File under Export Passwords." : {
+
+    },
+    "In Edge, open edge://wallet/passwords, choose More ▸ Export Passwords." : {
+
+    },
+    "In Firefox, open about:logins, click ⋯ and choose Export Passwords." : {
+
+    },
+    "In Safari, choose File ▸ Export ▸ Passwords, or in the Passwords app, File ▸ Export All Passwords." : {
+
+    },
+    "In Safari, choose File ▸ Export Browsing Data to File, and open the ZIP file it saves. Then choose the folder it unzips to, or the Bookmarks.html file in it." : {
 
     },
     "Initial" : {
@@ -128,28 +716,218 @@
     "Installed" : {
 
     },
+    "Installed from a file" : {
+
+    },
+    "It can:" : {
+
+    },
+    "It doesn’t need access to your data." : {
+
+    },
+    "It’s asking to:" : {
+
+    },
+    "It’s part of a page on “%@”." : {
+
+    },
     "Its settings and the data it stored are removed too." : {
+
+    },
+    "Keep Contents" : {
+
+    },
+    "Last Hour" : {
+
+    },
+    "Local storage" : {
 
     },
     "macOS only lets apps with Full Disk Access read Safari’s bookmarks and history." : {
 
     },
+    "Make Browser the Default Browser" : {
+
+    },
+    "Make Default" : {
+
+    },
+    "Manage Bookmarks" : {
+
+    },
+    "Manage Bookmarks…" : {
+
+    },
+    "Manage Extensions…" : {
+
+    },
+    "Manage Profiles…" : {
+
+    },
+    "More" : {
+
+    },
+    "More Extensions" : {
+
+    },
+    "Move to" : {
+
+    },
     "Name" : {
+
+    },
+    "Never" : {
+
+    },
+    "Never for This Website" : {
+
+    },
+    "Never Saved" : {
+
+    },
+    "Never Show" : {
+
+    },
+    "New Folder" : {
+
+    },
+    "New Folder Inside…" : {
+
+    },
+    "New Folder…" : {
+
+    },
+    "New Private Window" : {
+
+    },
+    "New Profile" : {
+
+    },
+    "New Tab" : {
+
+    },
+    "New Tab (⌘T)" : {
+
+    },
+    "New tabs open with" : {
+
+    },
+    "New Window" : {
+
+    },
+    "New Window in Profile" : {
+
+    },
+    "Next Tab" : {
+
+    },
+    "No %@ bookmarks or history were found there. Choose the folder Browser opens to, ~/%@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No %1$@ bookmarks or history were found there. Choose the folder Browser opens to, ~/%2$@."
+          }
+        }
+      }
+    },
+    "No Bookmarks" : {
+
+    },
+    "No bookmarks were found." : {
+
+    },
+    "No History" : {
+
+    },
+    "No history from the last 90 days was found." : {
+
+    },
+    "No pages match “%@”." : {
+
+    },
+    "No passwords are saved." : {
+
+    },
+    "No passwords match “%@”." : {
+
+    },
+    "No Results" : {
 
     },
     "No sites have asked to use the camera or microphone." : {
 
     },
-    "Not Found" : {
+    "No sites match “%@”." : {
+
+    },
+    "No websites have stored data." : {
 
     },
     "Not installed" : {
 
     },
+    "Not Now" : {
+
+    },
     "Offer to save passwords" : {
 
     },
+    "Offer to Save Passwords Again" : {
+
+    },
+    "OK" : {
+
+    },
+    "Only on New Tabs" : {
+
+    },
+    "Open" : {
+
+    },
+    "Open All in Tabs" : {
+
+    },
     "Open an extension’s page and click Add to Browser in the address bar." : {
+
+    },
+    "Open Full Disk Access Settings" : {
+
+    },
+    "Open in %@" : {
+
+    },
+    "Open in New Tab" : {
+
+    },
+    "Open in New Tabs" : {
+
+    },
+    "Open in New Window" : {
+
+    },
+    "Open in Private Window" : {
+
+    },
+    "Open Location" : {
+
+    },
+    "Open Page In" : {
+
+    },
+    "Open Store" : {
+
+    },
+    "Options" : {
+
+    },
+    "Other data" : {
+
+    },
+    "Pages you visit show up here." : {
+
+    },
+    "Passkeys" : {
 
     },
     "Passkeys and security keys aren’t available in this build of Browser." : {
@@ -158,13 +936,137 @@
     "Passwords" : {
 
     },
+    "Pin" : {
+
+    },
+    "Pin Tab" : {
+
+    },
+    "Pinned Tab: %@" : {
+
+    },
+    "Playback" : {
+
+    },
+    "Previous Tab" : {
+
+    },
+    "Print…" : {
+
+    },
+    "Privacy" : {
+
+    },
+    "Private" : {
+
+    },
+    "Private · %@" : {
+
+    },
     "Private Browsing" : {
+
+    },
+    "Private Window" : {
+
+    },
+    "Private Window, opened from %@" : {
+
+    },
+    "Private Window, opened from %@: history, cookies, and website data aren’t kept after it closes" : {
+
+    },
+    "Private Window: history, cookies, and website data aren’t kept after it closes" : {
 
     },
     "Private windows ask again, and forget the answers when they close." : {
 
     },
+    "Profile" : {
+
+    },
+    "Profile %lld" : {
+
+    },
+    "Profile: %@" : {
+
+    },
     "Profiles" : {
+
+    },
+    "Read and change all your data on all websites" : {
+
+    },
+    "Read and change cookies on the sites it can access" : {
+
+    },
+    "Read and change your data on %@" : {
+
+    },
+    "Read and change your data on %@ and %lld more" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Read and change your data on %1$@ and %2$lld more"
+          }
+        }
+      }
+    },
+    "Read your browsing history" : {
+
+    },
+    "Reading %@’s bookmarks and history…" : {
+
+    },
+    "Reading %@’s bookmarks…" : {
+
+    },
+    "Reading %@’s history…" : {
+
+    },
+    "Reload" : {
+
+    },
+    "Reload (⌘R)" : {
+
+    },
+    "Reload Page" : {
+
+    },
+    "Remove" : {
+
+    },
+    "Remove “%@”?" : {
+
+    },
+    "Remove All" : {
+
+    },
+    "Remove data stored by all websites?" : {
+
+    },
+    "Remove finished downloads from the list" : {
+
+    },
+    "Remove Password" : {
+
+    },
+    "Remove this saved password?" : {
+
+    },
+    "Remove…" : {
+
+    },
+    "Rename" : {
+
+    },
+    "Rename Folder" : {
+
+    },
+    "Rename…" : {
+
+    },
+    "Reopen All Windows from Last Session" : {
 
     },
     "Reopen windows from last session on launch" : {
@@ -173,10 +1075,64 @@
     "Require a click or key press to start videos on any site. Applies to new tabs." : {
 
     },
+    "Reset" : {
+
+    },
+    "Reset All" : {
+
+    },
+    "Reset Zoom (⌘0)" : {
+
+    },
+    "Safari (Default)" : {
+
+    },
+    "Safari extension in %@" : {
+
+    },
+    "Safari extension in an app" : {
+
+    },
     "Safari Extensions in Your Apps" : {
 
     },
+    "Save" : {
+
+    },
+    "Save Password" : {
+
+    },
+    "Save your password for “%@”?" : {
+
+    },
+    "Saved %lld passwords to your keychain." : {
+
+    },
+    "Saved 1 password to your keychain." : {
+
+    },
+    "Saved Passwords" : {
+
+    },
+    "Saving passwords to your keychain…" : {
+
+    },
     "Search" : {
+
+    },
+    "Search Bookmarks" : {
+
+    },
+    "Search engine" : {
+
+    },
+    "Search History" : {
+
+    },
+    "Search or enter address" : {
+
+    },
+    "Search or enter an address (⌘L)" : {
 
     },
     "Search Passwords" : {
@@ -185,10 +1141,67 @@
     "Search Sites" : {
 
     },
+    "Select Last Tab" : {
+
+    },
+    "Select Tab %lld" : {
+
+    },
+    "Service workers" : {
+
+    },
+    "Show %@ in Finder" : {
+
+    },
+    "Show All History" : {
+
+    },
+    "Show Bookmarks Bar" : {
+
+    },
+    "Show in Finder" : {
+
+    },
+    "Show Only on New Tabs" : {
+
+    },
+    "Show Password" : {
+
+    },
+    "Show Passwords…" : {
+
+    },
+    "Show Tabs" : {
+
+    },
+    "Show Web Inspector" : {
+
+    },
     "Signs you out of most websites." : {
 
     },
+    "Site icons" : {
+
+    },
+    "Site Settings" : {
+
+    },
     "Sites you zoom in or out on are remembered here." : {
+
+    },
+    "Software update" : {
+
+    },
+    "Start page" : {
+
+    },
+    "Start Page" : {
+
+    },
+    "Stop Loading" : {
+
+    },
+    "Suspend inactive tabs after" : {
 
     },
     "Symbol" : {
@@ -197,22 +1210,119 @@
     "Sync bookmarks and open tabs" : {
 
     },
+    "Syncing…" : {
+
+    },
+    "Tab Layout" : {
+
+    },
+    "Tabs" : {
+
+    },
+    "Tabs on Other Devices" : {
+
+    },
+    "The certificate for “%@” isn’t valid. The site may be impersonating “%@” to steal your personal or financial information, so Browser won’t open it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The certificate for “%1$@” isn’t valid. The site may be impersonating “%2$@” to steal your personal or financial information, so Browser won’t open it."
+          }
+        }
+      }
+    },
     "The CSV file still holds your passwords in plain text, where any app can read them." : {
 
     },
     "The CSV file was deleted." : {
 
     },
+    "The extension has no manifest.json." : {
+
+    },
+    "The extension package is incomplete." : {
+
+    },
+    "The extension package uses an unknown format (version %u)." : {
+
+    },
+    "The file isn’t an extension package." : {
+
+    },
     "The last 90 days, like Browser keeps." : {
+
+    },
+    "The page is trying to download a file you didn’t click. If you allow it, the site can download files until you quit Browser." : {
+
+    },
+    "The Server Isn’t Responding" : {
+
+    },
+    "There are %lld bookmarks inside. You can keep them in the folder above." : {
+
+    },
+    "There’s a bookmark inside. You can keep it in the folder above." : {
+
+    },
+    "This build isn’t signed for iCloud." : {
 
     },
     "This can’t be undone." : {
 
     },
+    "This Connection Isn’t Private" : {
+
+    },
+    "This extension is added. Manage it in Settings ▸ Extensions." : {
+
+    },
+    "This page can’t be shown because your Mac isn’t connected to the internet." : {
+
+    },
+    "This Page Keeps Crashing" : {
+
+    },
     "This signs you out of most websites, and can’t be undone." : {
 
     },
+    "This site is told it’s in %@" : {
+
+    },
+    "Today" : {
+
+    },
+    "Today and Yesterday" : {
+
+    },
+    "Tracker blocking is off for %@" : {
+
+    },
+    "Tracker blocking off" : {
+
+    },
+    "Tracker Blocking Off for This Site" : {
+
+    },
+    "Trackers are blocked on %@" : {
+
+    },
     "Trackers are blocked on every site." : {
+
+    },
+    "Trackers blocked" : {
+
+    },
+    "Trackers Blocked" : {
+
+    },
+    "Try Again" : {
+
+    },
+    "Turn Off Blocking for This Site" : {
+
+    },
+    "Turn On Blocking for This Site" : {
 
     },
     "Type or paste an emoji" : {
@@ -221,7 +1331,62 @@
     "Unlock to see your saved passwords." : {
 
     },
+    "Unlock…" : {
+
+    },
+    "Unpin Tab" : {
+
+    },
+    "Untitled Folder" : {
+
+    },
+    "Untitled Profile" : {
+
+    },
+    "Up to date, %@." : {
+
+    },
+    "Update Password" : {
+
+    },
+    "Update the saved password for “%@” on “%@”?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Update the saved password for “%1$@” on “%2$@”?"
+          }
+        }
+      }
+    },
+    "Update your saved password for “%@”?" : {
+
+    },
+    "Update…" : {
+
+    },
     "Updates" : {
+
+    },
+    "Use Downloads Folder" : {
+
+    },
+    "Use Horizontal Tabs" : {
+
+    },
+    "Use Horizontal Tabs (⇧⌘S)" : {
+
+    },
+    "Use Selection for Find" : {
+
+    },
+    "Use your passkeys on websites" : {
+
+    },
+    "Vertical" : {
+
+    },
+    "Website Compatibility" : {
 
     },
     "Website Data" : {
@@ -230,11 +1395,37 @@
     "Websites can ask you to sign in with your passkeys and security keys." : {
 
     },
-    "When off, downloads save to the Downloads folder." : {
-
-    },
     "When off, History ▸ Reopen All Windows from Last Session opens them." : {
 
+    },
+    "Yesterday" : {
+
+    },
+    "You Are Not Connected to the Internet" : {
+
+    },
+    "Zoom %lld percent, reset" : {
+
+    },
+    "Zoom In" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拡大"
+          }
+        }
+      }
+    },
+    "Zoom Out" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "縮小"
+          }
+        }
+      }
     }
   },
   "version" : "1.3"

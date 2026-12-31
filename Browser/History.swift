@@ -54,10 +54,10 @@ enum HistoryClearRange: CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .lastHour: "Last Hour"
-        case .today: "Today"
-        case .todayAndYesterday: "Today and Yesterday"
-        case .all: "All History"
+        case .lastHour: String(localized: "Last Hour")
+        case .today: String(localized: "Today")
+        case .todayAndYesterday: String(localized: "Today and Yesterday")
+        case .all: String(localized: "All History")
         }
     }
 

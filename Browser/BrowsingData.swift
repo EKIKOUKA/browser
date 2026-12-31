@@ -87,15 +87,15 @@ final class BrowsingData {
     static func summary(of record: WKWebsiteDataRecord) -> String {
         let types = record.dataTypes
         var parts: [String] = []
-        if types.contains(WKWebsiteDataTypeCookies) { parts.append("Cookies") }
+        if types.contains(WKWebsiteDataTypeCookies) { parts.append(String(localized: "Cookies")) }
         if !types.isDisjoint(with: [WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage,
                                     WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeWebSQLDatabases,
                                     WKWebsiteDataTypeFileSystem]) {
-            parts.append("Local storage")
+            parts.append(String(localized: "Local storage"))
         }
-        if types.contains(WKWebsiteDataTypeServiceWorkerRegistrations) { parts.append("Service workers") }
-        if !types.isDisjoint(with: ClearDataOptions.cacheTypes) { parts.append("Cache") }
-        return parts.isEmpty ? "Other data" : parts.joined(separator: ", ")
+        if types.contains(WKWebsiteDataTypeServiceWorkerRegistrations) { parts.append(String(localized: "Service workers")) }
+        if !types.isDisjoint(with: ClearDataOptions.cacheTypes) { parts.append(String(localized: "Cache")) }
+        return parts.isEmpty ? String(localized: "Other data") : parts.joined(separator: ", ")
     }
 }
 
@@ -114,7 +114,7 @@ struct ClearDataView: View {
 
             Picker("Clear:", selection: $range) {
                 ForEach(HistoryClearRange.allCases) { range in
-                    Text(range == .all ? "All Time" : range.title).tag(range)
+                    Text(range == .all ? String(localized: "All Time") : range.title).tag(range)
                 }
             }
             .fixedSize()

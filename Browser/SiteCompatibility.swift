@@ -13,7 +13,7 @@ enum BrowserIdentity: String, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
-        case .safari: "Safari (Default)"
+        case .safari: String(localized: "Safari (Default)")
         case .chrome: "Chrome"
         case .firefox: "Firefox"
         }

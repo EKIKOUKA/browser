@@ -23,7 +23,7 @@ struct BookmarkFolder: Identifiable, Equatable {
     var children: [BookmarkNode] = []
 
     var displayTitle: String {
-        title.isEmpty ? "Untitled Folder" : title
+        title.isEmpty ? String(localized: "Untitled Folder") : title
     }
 
     /// The folder's bookmarks and those of the folders inside it, in menu order.
