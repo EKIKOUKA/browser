@@ -301,6 +301,341 @@ final class BrowserTabTests: XCTestCase {
         }
     }
 
+    func testInspectorPayloadShowsCapturedRequests() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        @Sendable func readRequest(_ connection: NWConnection, _ buffer: Data = Data()) {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, complete, error in
+                guard error == nil, let data else { connection.cancel(); return }
+                let request = buffer + data
+                guard let separator = request.range(of: Data("\r\n\r\n".utf8)) else {
+                    if complete { connection.cancel() } else { readRequest(connection, request) }
+                    return
+                }
+                let headers = String(decoding: request[..<separator.lowerBound], as: UTF8.self)
+                let length = headers.components(separatedBy: "\r\n").first {
+                    $0.lowercased().hasPrefix("content-length:")
+                }.flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+                guard request.count - separator.upperBound >= length else {
+                    if complete { connection.cancel() } else { readRequest(connection, request) }
+                    return
+                }
+                let isJSON = headers.hasPrefix("POST /json ")
+                let numbers = (0..<70).map { String($0) }.joined(separator: ",")
+                let body = isJSON ? ")]}'\n{\"received\":{\"count\":7},\"items\":[\(numbers)]}" : "<title>Payload fixture</title>"
+                let contentType = isJSON ? "application/json" : "text/html"
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(response.utf8), isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            readRequest(connection)
+        }
+        listener.start(queue: .main)
+        defer { listener.cancel() }
+        try await waitUntil { (listener.port?.rawValue ?? 0) != 0 }
+        let port = try XCTUnwrap(listener.port)
+        let browser = BrowserModel()
+        let tab = try XCTUnwrap(browser.activeTab)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = tab.contentView
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        browser.open(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port.rawValue)/")))
+        try await waitUntil { !tab.isLoading && tab.pageTitle == "Payload fixture" }
+        let web = try XCTUnwrap(tab.webView)
+        let inspector = try XCTUnwrap(web.value(forKey: "_inspector") as? NSObject)
+        defer { inspector.perform(NSSelectorFromString("close")) }
+        WebInspector.show(for: web)
+        try await waitUntil { inspector.value(forKey: "isVisible") as? Bool == true }
+        inspector.perform(NSSelectorFromString("attach"))
+        try await waitUntil { WebInspector.dockedView(for: web) != nil }
+        let frontend = try XCTUnwrap(WebInspector.dockedView(for: web) as? WKWebView)
+        let stylingApplied = try await frontend.callAsyncJavaScript("""
+            for (let pass = 0; pass < 60; ++pass) {
+                if (document.getElementById("athas-inspector-style")) {
+                    WI.showNetworkTab();
+                    return getComputedStyle(document.querySelector(".tab-bar > .tabs > .item")).borderRadius === "12px";
+                }
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            return false;
+            """, contentWorld: .page) as? Bool
+        XCTAssertEqual(stylingApplied, true)
+
+        _ = try await web.callAsyncJavaScript(#"""
+            const requests = [
+                () => fetch("/query?tag=one&tag=two&city=New+York"),
+                () => fetch("/form", {method: "POST", body: new URLSearchParams([["person", "Alex Smith"], ["person", "Morgan"]])}),
+                () => fetch("/json", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({nested: {enabled: true}, items: Array.from({length: 70}, (_, index) => index)})}),
+            ];
+            const multipart = new FormData();
+            multipart.append("message", "multipart example");
+            requests.push(() => fetch("/multipart", {method: "POST", body: multipart}));
+            for (const send of requests) {
+                const response = await Promise.race([
+                    send().then(response => response.text()),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error("Fixture request timed out")), 3000)),
+                ]);
+                if (!response) throw new Error("Empty fixture response");
+            }
+            """#, contentWorld: .page)
+
+        for (path, expected) in [
+            ("/query?", ["tag", "one", "two", "New York"]),
+            ("/form", ["person", "Alex Smith", "Morgan"]),
+            ("/multipart", ["message", "multipart example"]),
+            ("/json", ["nested", "enabled: true"]),
+        ] {
+            let payload = try await frontend.callAsyncJavaScript("""
+                const tab = WI.tabBrowser.selectedTabContentView;
+                const table = tab._networkTableContentView;
+                let entry;
+                for (let pass = 0; pass < 50; ++pass) {
+                    entry = table._activeCollection.entries.find(entry => entry.resource?.url.includes(path));
+                    if (entry) break;
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }
+                if (!entry) return "No matching network entry";
+                tab.showRepresentedObject(entry.resource);
+                const detail = table._detailView;
+                const item = detail?.detailNavigationItemForIdentifier("athas-payload");
+                if (!item) return "Missing Payload navigation item";
+                detail._contentBrowser.navigationBar.selectedNavigationItem = item;
+                for (let pass = 0; pass < 50; ++pass) {
+                    const payload = document.querySelector(".athas-request-payload");
+                    if (payload?.innerText) {
+                        if (path !== "/json") return payload.innerText;
+                        const nested = payload.querySelector(".athas-json-children details");
+                        if (nested) {
+                            nested.open = true;
+                            if (nested.querySelector(".athas-json-children"))
+                                return payload.innerText;
+                        }
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }
+                return "Payload view unavailable";
+                """, arguments: ["path": path], contentWorld: .page) as? String ?? ""
+            for value in expected {
+                XCTAssertTrue(payload.contains(value), "\(path) expected \(value) in \(payload)")
+            }
+        }
+
+        let preview = try await frontend.callAsyncJavaScript("""
+            const detail = WI.tabBrowser.selectedTabContentView._networkTableContentView._detailView;
+            const browser = detail._contentBrowser;
+            browser.navigationBar.selectedNavigationItem = detail.detailNavigationItemForIdentifier("preview");
+            const button = detail.element.querySelector(".athas-parse-response");
+            if (!button) return "Missing View Parsed";
+            button.click();
+            for (let pass = 0; pass < 50; ++pass) {
+                const panel = detail.element.querySelector(".athas-response-preview");
+                const group = panel?.querySelector(".athas-json-children details");
+                if (group) {
+                    group.open = true;
+                    if (group.querySelector(".athas-json-children"))
+                        return panel.innerText;
+                }
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+            return "Parsed response unavailable: " + detail.element.innerText.slice(0, 600);
+            """, contentWorld: .page) as? String ?? ""
+        XCTAssertTrue(preview.contains("received"), preview)
+        XCTAssertTrue(preview.contains("count: 7"), preview)
+        XCTAssertFalse(preview.contains("enabled: true"), "Preview should show the response")
+
+        let scrollAndCopy = """
+            const panel = document.querySelector(selector);
+            const scrollArea = panel.querySelector(".athas-inspector-scroll");
+            const rows = () => Array.from(scrollArea.querySelectorAll(".athas-json-row"));
+            const find = (text) => rows().find(row => row.textContent === text);
+            const array = find("items: [0, 1, 2, 3, 4, …]");
+            array.parentElement.open = true;
+            find('nested: {"enabled": true}')?.parentElement.setAttribute("open", "");
+            for (let pass = 0; pass < 30 && (!find("69: 69") || !find(scalarName)); ++pass)
+                await new Promise(resolve => setTimeout(resolve, 20));
+            scrollArea.scrollTo(0, scrollArea.scrollHeight);
+            const finalRow = find("69: 69");
+            const visible = finalRow && finalRow.getBoundingClientRect().bottom <= scrollArea.getBoundingClientRect().bottom + 1;
+            const top = scrollArea.scrollTop;
+            scrollArea.scrollTo(0, 0);
+            array.parentElement.open = false;
+
+            // Test the real menu registrations without opening a modal menu or replacing the user's clipboard.
+            const originalMenu = WI.ContextMenu.createFromEvent;
+            const host = InspectorFrontendHost;
+            const originalCopy = host.copyText;
+            const copied = [];
+            const items = [];
+            try {
+                WI.ContextMenu.createFromEvent = (event) => {
+                    event.stopPropagation();
+                    event.preventDefault();
+                    return {appendItem(label, action) { items.push({label, action}); }};
+                };
+                host.copyText = (text) => copied.push(text);
+                if (host.copyText === originalCopy) throw new Error("Copy handler could not be intercepted");
+                const object = find(objectName);
+                object.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, button: 2}));
+                for (const {action} of items.splice(0))
+                    action();
+                const scalar = find(scalarName);
+                scalar.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, button: 2}));
+                for (const {action} of items)
+                    action();
+            } finally {
+                WI.ContextMenu.createFromEvent = originalMenu;
+                host.copyText = originalCopy;
+            }
+            const root = rows()[0];
+            const scalar = find(scalarName);
+            const rootBounds = root.getBoundingClientRect();
+            const scalarBounds = scalar.getBoundingClientRect();
+            return {top, visible, copied,
+                    inset: getComputedStyle(root).paddingInlineStart,
+                    nestedInset: getComputedStyle(scalar).paddingInlineStart,
+                    fullWidth: scalarBounds.left === rootBounds.left &&
+                        scalarBounds.right === rootBounds.right &&
+                        Math.abs(rootBounds.width - scrollArea.clientWidth) <= 1,
+                    overflow: getComputedStyle(array).textOverflow};
+            """
+
+        let response = try await frontend.callAsyncJavaScript(scrollAndCopy, arguments: [
+            "selector": ".athas-response-preview",
+            "objectName": #"received: {"count": 7}"#, "scalarName": "count: 7",
+        ], contentWorld: .page) as? [String: Any] ?? [:]
+        XCTAssertGreaterThan(response["top"] as? Double ?? 0, 0)
+        XCTAssertEqual(response["visible"] as? Bool, true)
+        XCTAssertEqual(response["copied"] as? [String], ["{\"count\":7}", "$.received", "{\n  \"count\": 7\n}", "7", "$.received.count"])
+        XCTAssertEqual(response["inset"] as? String, "26px")
+        XCTAssertEqual(response["nestedInset"] as? String, "58px")
+        XCTAssertEqual(response["fullWidth"] as? Bool, true)
+        XCTAssertEqual(response["overflow"] as? String, "ellipsis")
+        if let image = try? await frontend.takeSnapshot(configuration: nil) {
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Inspector response summaries"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        _ = try await frontend.callAsyncJavaScript("""
+            const detail = WI.tabBrowser.selectedTabContentView._networkTableContentView._detailView;
+            detail._contentBrowser.navigationBar.selectedNavigationItem = detail.detailNavigationItemForIdentifier("athas-payload");
+            """, contentWorld: .page)
+        let request = try await frontend.callAsyncJavaScript(scrollAndCopy, arguments: [
+            "selector": ".athas-request-payload",
+            "objectName": "items: [0, 1, 2, 3, 4, …]", "scalarName": "enabled: true",
+        ], contentWorld: .page) as? [String: Any] ?? [:]
+        XCTAssertGreaterThan(request["top"] as? Double ?? 0, 0)
+        XCTAssertEqual(request["visible"] as? Bool, true)
+        XCTAssertEqual((request["copied"] as? [String])?.last, "$.nested.enabled")
+        XCTAssertEqual((request["copied"] as? [String])?.dropLast().last, "true")
+        XCTAssertEqual((request["copied"] as? [String])?.dropFirst().first, "$.items")
+
+        // Reopen Preview so the existing test can still verify restoring its original source.
+        _ = try await frontend.callAsyncJavaScript("""
+            const detail = WI.tabBrowser.selectedTabContentView._networkTableContentView._detailView;
+            detail._contentBrowser.navigationBar.selectedNavigationItem = detail.detailNavigationItemForIdentifier("preview");
+            detail.element.querySelector(".athas-parse-response").click();
+            """, contentWorld: .page)
+
+        let toggles = try await frontend.callAsyncJavaScript("""
+            const tab = WI.tabBrowser.selectedTabContentView;
+            const table = tab._networkTableContentView;
+            const detail = table._detailView;
+            const preview = detail.element.querySelector(".athas-response-preview");
+            const inlineButton = preview.querySelector("summary button");
+            const inline = Boolean(inlineButton && getComputedStyle(detail.element.querySelector(".athas-parse-response")).display === "none");
+            inlineButton.click();
+            const source = preview.querySelector("pre").textContent;
+            inlineButton.click();
+            const restored = Boolean(preview.querySelector(".athas-json-tree"));
+            const entry = table._activeCollection.entries.find(entry => entry.resource?.url.includes("/query?"));
+            tab.showRepresentedObject(entry.resource);
+            table._detailView._contentBrowser.navigationBar.selectedNavigationItem =
+                table._detailView.detailNavigationItemForIdentifier("athas-payload");
+            const payload = document.querySelector(".athas-request-payload");
+            const [sourceButton, encodedButton] = payload.querySelectorAll("button");
+            const initial = payload.querySelector("table").innerText;
+            sourceButton.click();
+            const raw = payload.querySelector("pre").innerText;
+            sourceButton.click();
+            encodedButton.click();
+            const encoded = payload.querySelector("table").innerText;
+            encodedButton.click();
+            return {inline, restored, source, initial, raw, encoded, decoded: payload.querySelector("table").innerText};
+            """, contentWorld: .page) as? [String: Any] ?? [:]
+        XCTAssertEqual(toggles["inline"] as? Bool, true)
+        XCTAssertEqual(toggles["restored"] as? Bool, true)
+        XCTAssertTrue((toggles["source"] as? String)?.hasPrefix(")]}'\n") == true)
+        XCTAssertTrue((toggles["source"] as? String)?.contains(#""received":{"count":7}"#) == true)
+        XCTAssertTrue((toggles["initial"] as? String)?.contains("New York") == true)
+        XCTAssertEqual(toggles["raw"] as? String, "tag=one&tag=two&city=New+York")
+        XCTAssertTrue((toggles["encoded"] as? String)?.contains("New+York") == true)
+        XCTAssertEqual(toggles["initial"] as? String, toggles["decoded"] as? String)
+        let original = try await frontend.evaluateJavaScript("WI.settings.frontendAppearance.value") as? String ?? "system"
+        var tints: [String] = []
+        for appearance in ["light", "dark"] {
+            let style = try await frontend.callAsyncJavaScript("""
+                WI.settings.frontendAppearance.value = appearance;
+                await new Promise(resolve => setTimeout(resolve, 100));
+                const bar = document.querySelector(".tab-bar");
+                const selected = bar.querySelector(".item.selected");
+                const selection = getComputedStyle(selected, "::before");
+                const icon = getComputedStyle(selected.querySelector(".icon"));
+                const item = getComputedStyle(selected);
+                const lastControl = Array.from(bar.querySelectorAll(".tabs > .item.pinned:not(.hidden)")).at(-1);
+                const trailingGap = bar.getBoundingClientRect().right - lastControl.getBoundingClientRect().right;
+                const height = bar.getBoundingClientRect().height;
+                const override = document.body.style.getPropertyValue("--tab-bar-height");
+                document.body.style.removeProperty("--tab-bar-height");
+                const stockHeight = bar.getBoundingClientRect().height;
+                document.body.style.setProperty("--tab-bar-height", override);
+                return {heightIncrease: String(height - stockHeight), trailingGap: String(trailingGap), filter: getComputedStyle(bar).backdropFilter, tint: selection.backgroundColor,
+                        radius: selection.borderRadius, top: selection.top, left: selection.left,
+                        icon: icon.width, padding: item.paddingInlineStart, grows: item.flexGrow};
+                """, arguments: ["appearance": appearance], contentWorld: .page) as? [String: String] ?? [:]
+            XCTAssertTrue(style["filter"]?.contains("blur") == true)
+            XCTAssertEqual(style["radius"], "10px")
+            XCTAssertEqual(Double(style["heightIncrease"] ?? "") ?? 0, 4, accuracy: 0.5)
+            XCTAssertEqual(style["top"], "3px")
+            XCTAssertEqual(style["left"], "1px")
+            XCTAssertEqual(style["icon"], "14px")
+            XCTAssertEqual(style["padding"], "6px")
+            XCTAssertEqual(style["grows"], "0")
+            XCTAssertEqual(Double(style["trailingGap"] ?? "") ?? -100, 0, accuracy: 2)
+            if appearance == "light" {
+                XCTAssertEqual(style["tint"], "rgb(220, 230, 241)")
+            }
+            tints.append(style["tint"] ?? "")
+            if let image = try? await frontend.takeSnapshot(configuration: nil) {
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "Inspector glass \(appearance)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+        _ = try await frontend.callAsyncJavaScript("WI.settings.frontendAppearance.value = original;",
+                                                   arguments: ["original": original], contentWorld: .page)
+        XCTAssertEqual(Set(tints).count, 2, "\(tints)")
+
+        window.setContentSize(NSSize(width: 760, height: 800))
+        try await waitUntil { frontend.frame.width == 760 }
+        let compactTabs = try await frontend.callAsyncJavaScript("""
+            await new Promise(resolve => setTimeout(resolve, 100));
+            const bar = document.querySelector(".tab-bar");
+            const selected = bar.querySelector(".item.selected");
+            const rect = selected.getBoundingClientRect();
+            return rect.width > 0 && rect.right <= bar.getBoundingClientRect().right;
+            """, contentWorld: .page) as? Bool
+        XCTAssertEqual(compactTabs, true)
+    }
+
     func testFindShortcutFollowsInspectorFocus() async throws {
         let browser = BrowserModel()
         let tab = try XCTUnwrap(browser.activeTab)
