@@ -388,6 +388,7 @@ enum ExtensionCompatibility: Sendable {
             try scriptData.write(to: scriptURL, options: .atomic)
         }
 
+        var manifestChanged = false
         if var background = manifest["background"] as? [String: Any] {
             if let worker = background["service_worker"] as? String, worker != backgroundWrapperName {
                 let isModule = background["type"] as? String == "module"
@@ -396,9 +397,11 @@ enum ExtensionCompatibility: Sendable {
                                        : "importScripts(\"/\(scriptName)\", \"\(path)\");\n"
                 try Data(wrapper.utf8).write(to: directory.appending(path: backgroundWrapperName), options: .atomic)
                 background["service_worker"] = backgroundWrapperName
+                manifestChanged = true
             }
             if let scripts = background["scripts"] as? [String], scripts.first != scriptName {
                 background["scripts"] = [scriptName] + scripts
+                manifestChanged = true
             }
             // Remove the exact event-page configuration used by the compatibility
             // experiment, restoring the vendor's service worker for existing installs.
@@ -413,27 +416,25 @@ enum ExtensionCompatibility: Sendable {
                    background["preferred_environment"] as? String == "document" {
                     background.removeValue(forKey: "scripts")
                     background.removeValue(forKey: "preferred_environment")
+                    manifestChanged = true
                 }
             }
             manifest["background"] = background
-            let output = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes])
-            if output != data { try output.write(to: manifestURL, options: .atomic) }
         }
 
         if var contentScripts = manifest["content_scripts"] as? [[String: Any]] {
-            var changed = false
             for index in contentScripts.indices {
                 guard var scripts = contentScripts[index]["js"] as? [String], scripts.first != scriptName,
                       contentScripts[index]["world"] as? String != "MAIN" else { continue }
                 scripts.insert(scriptName, at: 0)
                 contentScripts[index]["js"] = scripts
-                changed = true
+                manifestChanged = true
             }
-            if changed {
-                manifest["content_scripts"] = contentScripts
-                let output = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes])
-                try output.write(to: manifestURL, options: .atomic)
-            }
+            manifest["content_scripts"] = contentScripts
+        }
+        if manifestChanged {
+            let output = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes])
+            try output.write(to: manifestURL, options: .atomic)
         }
 
         let pages = fileManager.enumerator(at: directory, includingPropertiesForKeys: nil)?
@@ -514,6 +515,7 @@ enum ExtensionCompatibility: Sendable {
         let tag = "<script src=\"/\(bootstrap)\"></script>"
         let vendorScripts = ["../pages/popup.js", "../runtime.js", "../vendors/react.js", "../vendors/mobx.js"]
             .map { "<script src=\"\($0)\"></script>" }.joined()
+
         if let range = html.range(of: vendorScripts), html.range(of: vendorScripts, options: [], range: range.upperBound..<html.endIndex) == nil {
             html.replaceSubrange(range, with: tag)
             try adGuardPopupBootstrap.write(to: directory.appending(path: bootstrap), atomically: true, encoding: .utf8)
@@ -589,6 +591,7 @@ enum ExtensionCompatibility: Sendable {
         guard var html = try? String(contentsOf: page, encoding: .utf8) else { return }
         let tag = "<script src=\"/\(scriptName)\"></script>"
         guard !html.contains(tag) else { return }
+
         if let head = html.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
             html.insert(contentsOf: tag, at: head.upperBound)
         } else if let doctype = html.range(of: "<!doctype[^>]*>", options: [.regularExpression, .caseInsensitive]) {
@@ -613,5 +616,95 @@ enum ExtensionCompatibility: Sendable {
     static var applicationNameForUserAgent: String {
         let version = ProcessInfo.processInfo.operatingSystemVersion
         return "Version/\(version.majorVersion).\(version.minorVersion) Safari/605.1.15"
+    }
+}
+
+/// Only the bundled filter resources are immutable. Keep compiled rules, databases and user filters
+/// under WebKit's control. Serialize jobs so profiles never stage several large copies at once.
+actor ExtensionRuleStorage {
+    static let shared = ExtensionRuleStorage()
+
+    static func directory(in package: URL, storeID: String) -> URL? {
+        switch storeID {
+            case "bgnkhhnnamicmpeenaelnjfhikgbkllg": package.appending(path: "filters")
+            case "gighmmpiobklfepjocnamgkkbiglidom": package.appending(path: "data/rules")
+            default: nil
+        }
+    }
+
+    /// WebKit writes an all-FF header to ContentRuleListXXXXXX, then finalizes and renames it.
+    /// Only discard incomplete, unopened files superseded by a newer compiled list.
+    func removeAbandonedCompilations(in directory: URL) {
+        let compiled = directory.appending(path: "DeclarativeNetRequestContentRuleList.data")
+        var current = stat()
+        guard directory.resolvingSymlinksInPath().path == directory.standardizedFileURL.path,
+              lstat(compiled.path, &current) == 0, current.st_mode & S_IFMT == S_IFREG, current.st_size > 32,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        let cutoff = min(time(nil) - 24 * 60 * 60, current.st_mtimespec.tv_sec)
+
+        for name in names where name.wholeMatch(of: /ContentRuleList[A-Za-z0-9]{6}/) != nil {
+            let path = directory.appending(component: name).path
+            var info = stat(), latest = stat()
+            var pid: pid_t = 0
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_nlink == 1, info.st_uid == getuid(), info.st_mtimespec.tv_sec < cutoff,
+                  hasIncompleteHeader(path),
+                  proc_listpidspath(UInt32(PROC_ALL_PIDS), 0, path, 0, &pid, Int32(MemoryLayout<pid_t>.size)) == 0,
+                  lstat(path, &latest) == 0, latest.st_ino == info.st_ino, latest.st_size == info.st_size,
+                  latest.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec else { continue }
+            unlink(path)
+        }
+    }
+
+    private func hasIncompleteHeader(_ path: String) -> Bool {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let count = read(fd, &bytes, 32)
+        return count == 0 || (count == 32 && bytes.allSatisfy { $0 == 0xff })
+    }
+
+    /// Let macOS compress regular files transparently. A failed copy or unsupported filesystem
+    /// must leave the installed package usable. Never decompress and rewrite files at startup.
+    func compress(in directory: URL) -> Bool {
+        let manager = FileManager.default
+        guard directory.resolvingSymlinksInPath().path == directory.standardizedFileURL.path,
+              let available = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+              available > 512 * 1024 * 1024,
+              let staging = try? manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                             appropriateFor: directory, create: true) else { return false }
+        defer {
+            try? manager.removeItem(at: staging)
+        }
+
+        let copy = Process()
+        copy.executableURL = URL(filePath: "/usr/bin/ditto")
+        copy.arguments = ["--noclone", "--hfsCompression", directory.path, staging.path]
+
+        do {
+            try copy.run()
+        } catch {
+            return false
+        }
+
+        copy.waitUntilExit()
+        guard copy.terminationStatus == 0, let files = manager.enumerator(atPath: directory.path) else { return false }
+
+        for case let path as String in files {
+            let original = directory.appending(path: path).path
+            let candidate = staging.appending(path: path).path
+            var before = stat(), after = stat(), latest = stat()
+
+            guard lstat(original, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
+                  lstat(candidate, &after) == 0, after.st_mode & S_IFMT == S_IFREG,
+                  after.st_blocks < before.st_blocks, before.st_size == after.st_size,
+                  manager.contentsEqual(atPath: original, andPath: candidate),
+                  lstat(original, &latest) == 0, latest.st_ino == before.st_ino else { continue }
+            // Both paths are on the same volume. Atomically publish only smaller, byte-identical files.
+            guard rename(candidate, original) == 0 else { return false }
+        }
+        return true
     }
 }

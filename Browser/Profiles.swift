@@ -101,7 +101,7 @@ struct ProfileStorage: Hashable, Sendable {
     static let defaultsKeys = [
         BookmarkStore.storageKey, ZoomStore.storageKey, SitePermissions.storageKey, ContentBlocker.exceptionsKey,
         ContentBlocker.signatureKey, PasswordManager.offersToSaveKey, PasswordManager.neverSaveKey,
-        WebExtensionStore.storageKey, SiteCompatibility.storageKey,
+        WebExtensionStore.storageKey, WebExtensionStore.pendingIndexedDBKey, SiteCompatibility.storageKey,
     ]
 
     let profileID: UUID

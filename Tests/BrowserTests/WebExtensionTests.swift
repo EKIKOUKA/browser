@@ -3,6 +3,16 @@ import WebKit
 import XCTest
 @testable import Browser
 
+/// WebKit keeps compiled network rules separately from WKWebsiteDataStore, even after removeData.
+private func testExtensionProfile(in test: XCTestCase) -> UUID {
+    let id = UUID()
+    if let bundleID = Bundle.main.bundleIdentifier {
+        let folder = URL.libraryDirectory.appending(path: "WebKit/\(bundleID)/WebExtensions/\(id.uuidString)")
+        test.addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    }
+    return id
+}
+
 final class ChromeWebStoreTests: XCTestCase {
     private let uBlockLite = "ddkjiahejlhfcafbddmgiahcphecmpfh"
 
@@ -94,6 +104,94 @@ final class WebExtensionStoreTests: XCTestCase {
         XCTAssertTrue(browser.tabs.first?.extensionTab.tab === browser.tabs.first)
         XCTAssertTrue(browser.extensionWindow.browser === browser)
     }
+
+    func testRemoveWithoutWebKitRecordPreservesExternalAppAndSkipsLinkedStorage() async throws {
+        let profile = testExtensionProfile(in: self)
+        let suite = "dev.athas.browser.tests.removal.\(profile)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: profile.uuidString)
+        defer { try? files.removeItem(at: root) }
+        let app = root.appending(path: "External.app")
+        try files.createDirectory(at: app, withIntermediateDirectories: true)
+        let marker = app.appending(path: "marker")
+        try Data([1]).write(to: marker)
+        let first = InstalledExtension(id: UUID().uuidString, source: .app(bundlePath: app.path),
+                                       name: "Disabled", isEnabled: false)
+        let second = InstalledExtension(id: UUID().uuidString, source: .file, name: "Disabled", isEnabled: false)
+        defaults.set(try JSONEncoder().encode([first, second]), forKey: WebExtensionStore.storageKey)
+        let bundleID = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        let storage = URL.libraryDirectory.appending(path: "WebKit/\(bundleID)/WebExtensions/\(profile)")
+        let target = storage.appending(path: first.id)
+        try files.createDirectory(at: target, withIntermediateDirectories: true)
+        try Data([2]).write(to: target.appending(path: "DeclarativeNetRequestContentRuleList.data"))
+        let store = WebExtensionStore(defaults: defaults, folder: root, persistentID: profile, dataStore: .nonPersistent())
+        await store.remove(first.id)
+        XCTAssertFalse(files.fileExists(atPath: target.path))
+        XCTAssertEqual(store.installed, [second])
+        let linked = storage.appending(path: second.id)
+        try files.createSymbolicLink(at: linked, withDestinationURL: app)
+        await store.remove(second.id)
+        XCTAssertTrue(files.fileExists(atPath: linked.path))
+        XCTAssertEqual(try Data(contentsOf: marker), Data([1]))
+    }
+
+    func testOnlySupersededUnfinishedRulesAreRemoved() async throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: directory) }
+        let invalid = Data(repeating: 0xff, count: 64)
+        let valid = Data(repeating: 0x01, count: 64)
+        func file(_ name: String, _ data: Data, days: Int = 3) throws -> URL {
+            let url = directory.appending(path: name)
+            try data.write(to: url)
+            let date = Date.now.addingTimeInterval(-Double(days) * 86400)
+            try manager.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+            return url
+        }
+        let old = try file("ContentRuleListabc123", invalid)
+        let empty = try file("ContentRuleList123ABC", Data())
+        let recent = try file("ContentRuleListabcdef", invalid, days: 0)
+        let complete = try file("ContentRuleList000000", valid)
+        let other = try file("ContentRuleList.data", invalid)
+        let open = try file("ContentRuleList987XYZ", invalid)
+        let handle = try FileHandle(forReadingFrom: open)
+        defer { try? handle.close() }
+        let link = directory.appending(path: "ContentRuleListlinkAB")
+        try manager.createSymbolicLink(at: link, withDestinationURL: other)
+        await ExtensionRuleStorage.shared.removeAbandonedCompilations(in: directory)
+        XCTAssertTrue(manager.fileExists(atPath: old.path))
+        let compiled = try file("DeclarativeNetRequestContentRuleList.data", valid, days: 1)
+        await ExtensionRuleStorage.shared.removeAbandonedCompilations(in: directory)
+        XCTAssertFalse(manager.fileExists(atPath: old.path))
+        XCTAssertFalse(manager.fileExists(atPath: empty.path))
+        for retained in [recent, complete, other, open, link, compiled] {
+            XCTAssertTrue(manager.fileExists(atPath: retained.path), retained.lastPathComponent)
+        }
+    }
+
+    func testRuleCompressionPreservesContentAndSkipsLinks() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let rules = try XCTUnwrap(ExtensionRuleStorage.directory(in: root, storeID: "gighmmpiobklfepjocnamgkkbiglidom"))
+        XCTAssertNil(ExtensionRuleStorage.directory(in: root, storeID: "other"))
+        try manager.createDirectory(at: rules, withIntermediateDirectories: true)
+        let data = Data(repeating: 65, count: 512 * 1024)
+        let filter = rules.appending(path: "filter.json")
+        let outside = root.appending(path: "user-data")
+        let link = rules.appending(path: "link")
+        try data.write(to: filter)
+        try data.write(to: outside)
+        try manager.createSymbolicLink(at: link, withDestinationURL: outside)
+        let completed = await ExtensionRuleStorage.shared.compress(in: rules)
+        XCTAssertTrue(completed)
+        XCTAssertEqual(try Data(contentsOf: filter), data)
+        XCTAssertEqual(try Data(contentsOf: outside), data)
+        XCTAssertEqual(try manager.destinationOfSymbolicLink(atPath: link.path), outside.path)
+    }
 }
 
 @MainActor
@@ -182,7 +280,7 @@ final class WebExtensionRuntimeTests: XCTestCase {
     }
 
     func testRulePersistenceAcrossExtensionControllers() async throws {
-        let profile = UUID()
+        let profile = testExtensionProfile(in: self)
         let directory = FileManager.default.temporaryDirectory.appending(path: profile.uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -271,6 +369,7 @@ final class WebExtensionRuntimeTests: XCTestCase {
         XCTAssertFalse(restarted === first)
         XCTAssertEqual(store.controller.extensionContexts.count, 1)
         XCTAssertEqual(restarted.uniqueIdentifier, first.uniqueIdentifier)
+        XCTAssertEqual(restarted.baseURL, first.baseURL)
         XCTAssertEqual(restarted.permissionStatus(for: .storage), .grantedExplicitly)
         XCTAssertEqual(restarted.permissionStatus(for: try WKWebExtension.MatchPattern(string: "https://example.invalid/*")),
                        .deniedExplicitly)
@@ -279,6 +378,263 @@ final class WebExtensionRuntimeTests: XCTestCase {
         await store.remove(id)
         XCTAssertTrue(store.controller.extensionContexts.isEmpty)
         XCTAssertTrue(store.installed.isEmpty)
+    }
+
+    func testRemoveEnabledExtensionClearsOnlyItsStorage() async throws {
+        try await exerciseRemoval(disableFirst: false)
+    }
+
+    func testRemoveDisabledExtensionAfterRelaunchClearsOnlyItsStorage() async throws {
+        try await exerciseRemoval(disableFirst: true)
+    }
+
+    private func exerciseRemoval(disableFirst: Bool) async throws {
+        let profile = testExtensionProfile(in: self)
+        let otherProfile = testExtensionProfile(in: self)
+        let id = UUID().uuidString
+        let suite = "dev.athas.browser.tests.removal." + id
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: id)
+        defer { try? files.removeItem(at: folder) }
+        let package = folder.appending(path: id)
+        try files.createDirectory(at: package, withIntermediateDirectories: true)
+        try """
+        {"manifest_version":3,"name":"Removal","version":"1.0","permissions":["storage","declarativeNetRequest"],
+         "action":{"default_popup":"page.html"}}
+        """.write(to: package.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
+        try "<title>Removal</title>".write(to: package.appending(path: "page.html"), atomically: true, encoding: .utf8)
+        var record = InstalledExtension(id: id, source: .file, name: "Removal")
+        record.grantedPermissions = ["storage", "declarativeNetRequest"]
+        defaults.set(try JSONEncoder().encode([record]), forKey: WebExtensionStore.storageKey)
+        let bundleID = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        let root = URL.libraryDirectory.appending(path: "WebKit/\(bundleID)/WebExtensions")
+        let storage = root.appending(path: "\(profile)/\(id)")
+        let neighbors = [root.appending(path: "\(otherProfile)/\(id)"), root.appending(path: "\(profile)/\(UUID())")]
+        for neighbor in neighbors {
+            try files.createDirectory(at: neighbor, withIntermediateDirectories: true)
+            try Data([42]).write(to: neighbor.appending(path: "marker"))
+        }
+
+        let data = testDataStore(for: profile)
+        func makeStore() -> WebExtensionStore {
+            WebExtensionStore(defaults: defaults, folder: folder, persistentID: profile, dataStore: data)
+        }
+        var store = makeStore()
+        let context = try await loadedContext(in: store, id: id)
+        let popup = try XCTUnwrap(context.action(for: nil)?.popupWebView)
+        try await waitUntil { popup.title == "Removal" && !popup.isLoading }
+        _ = try await popup.callAsyncJavaScript("""
+            await browser.storage.local.set({marker: 42});
+            await browser.declarativeNetRequest.updateDynamicRules({addRules: [
+                {id: 1, action: {type: 'block'}, condition: {urlFilter: '||test.invalid^'}}
+            ]});
+            \(Self.seedIndexedDB)
+            """, arguments: ["names": ["filters", "rulesets"], "marker": "target"], contentWorld: .page)
+        let baseURL = context.baseURL
+        // Use the same database name in a website, another extension and the same origin in a second profile.
+        let otherOrigins = [
+            (data, try XCTUnwrap(URL(string: "https://example.invalid/"))),
+            (data, try XCTUnwrap(URL(string: "webkit-extension://\(UUID().uuidString.lowercased())/"))),
+            (testDataStore(for: otherProfile), baseURL)
+        ]
+        for (store, origin) in otherOrigins {
+            try await seedDatabase(in: store, at: origin)
+        }
+        XCTAssertTrue(files.fileExists(atPath: storage.appending(path: "State.plist").path))
+        XCTAssertTrue(files.fileExists(atPath: storage.appending(path: "LocalStorage.db").path))
+        let rules = storage.appending(path: "DeclarativeNetRequestContentRuleList.data")
+        XCTAssertTrue(files.fileExists(atPath: rules.path))
+        if disableFirst {
+            store.setEnabled(false, for: id)
+            XCTAssertTrue(files.fileExists(atPath: rules.path))
+            // Legacy installs only recorded their origin in WebKit's State.plist.
+            var legacy = try XCTUnwrap(store.record(withID: id))
+            legacy.originID = nil
+            defaults.set(try JSONEncoder().encode([legacy]), forKey: WebExtensionStore.storageKey)
+            store = makeStore()
+            XCTAssertNil(store.contexts[id])
+        }
+        let before = try await databaseNames(in: data, at: baseURL)
+        XCTAssertEqual(before.sorted(), ["filters", "rulesets"])
+        await store.remove(id)
+        let after = try await databaseNames(in: data, at: baseURL)
+        XCTAssertEqual(after, [])
+        XCTAssertNil(defaults.object(forKey: WebExtensionStore.pendingIndexedDBKey))
+        for (store, origin) in otherOrigins {
+            let page = try await storagePage(in: store, at: origin)
+            let value = try await page.callJavaScript("""
+                return await new Promise((resolve, reject) => {
+                    const request = indexedDB.open('filters');
+                    request.onupgradeneeded = () => request.transaction.abort();
+                    request.onerror = () => reject(request.error);
+                    request.onsuccess = () => {
+                        const db = request.result;
+                        const read = db.transaction('values').objectStore('values').get(1);
+                        read.onsuccess = () => resolve(read.result);
+                        read.onerror = () => reject(read.error);
+                        db.close();
+                    };
+                });
+                """)
+            XCTAssertEqual(value as? String, "protected", origin.absoluteString)
+        }
+        XCTAssertFalse(files.fileExists(atPath: storage.path))
+        XCTAssertFalse(files.fileExists(atPath: package.path))
+        XCTAssertTrue(makeStore().installed.isEmpty)
+        for neighbor in neighbors {
+            XCTAssertEqual(try Data(contentsOf: neighbor.appending(path: "marker")), Data([42]))
+        }
+    }
+
+    func testBlockedIndexedDBRemovalRetriesWithoutTouchingAnInstalledOrigin() async throws {
+        let profile = testExtensionProfile(in: self)
+        let suite = "dev.athas.browser.tests.blocked.\(profile)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let data = WKWebsiteDataStore.nonPersistent()
+        let prefix = "profile.\(profile)."
+        let pendingKey = prefix + WebExtensionStore.pendingIndexedDBKey
+        let origin = UUID()
+        let url = try XCTUnwrap(URL(string: "webkit-extension://\(origin.uuidString.lowercased())/"))
+        let record = InstalledExtension(id: UUID().uuidString, source: .file, name: "Blocked",
+                                        originID: origin, isEnabled: false)
+        defaults.set(try JSONEncoder().encode([record]), forKey: prefix + WebExtensionStore.storageKey)
+        func makeStore() -> WebExtensionStore {
+            WebExtensionStore(defaults: defaults, keyPrefix: prefix, folder: nil, persistentID: profile, dataStore: data)
+        }
+        try await seedDatabase(in: data, at: url)
+        // A stale retry must not delete a database now owned by a disabled extension.
+        defaults.set([origin.uuidString], forKey: pendingKey)
+        let store = makeStore()
+        try await waitUntil { defaults.object(forKey: pendingKey) == nil }
+        let names = try await databaseNames(in: data, at: url)
+        XCTAssertEqual(names, ["filters"])
+
+        let options = try await storagePage(in: data, at: url)
+        _ = try await options.callJavaScript("""
+            await new Promise((resolve, reject) => {
+                const request = indexedDB.open("filters");
+                request.onsuccess = () => { window.held = request.result; resolve(); };
+                request.onerror = () => reject(request.error);
+            });
+            """)
+        await store.remove(record.id)
+        XCTAssertEqual(defaults.stringArray(forKey: pendingKey), [origin.uuidString])
+        XCTAssertNil(defaults.object(forKey: WebExtensionStore.pendingIndexedDBKey))
+        _ = try await options.callJavaScript("window.held.close()")
+        // Even an empty extension list must drain a previous uninstall's pending cleanup.
+        let relaunched = makeStore()
+        XCTAssertTrue(relaunched.installed.isEmpty)
+        try await waitUntil { defaults.object(forKey: pendingKey) == nil }
+        let remaining = try await databaseNames(in: data, at: url)
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    private func testDataStore(for profile: UUID) -> WKWebsiteDataStore {
+        addTeardownBlock {
+            for _ in 0..<20 {
+                do {
+                    try await WKWebsiteDataStore.remove(forIdentifier: profile)
+                    return
+                } catch { try await Task.sleep(for: .milliseconds(150)) }
+            }
+            XCTFail("Could not remove the temporary website data store")
+        }
+        return WKWebsiteDataStore(forIdentifier: profile)
+    }
+
+    private func storagePage(in store: WKWebsiteDataStore, at url: URL) async throws -> WebPage {
+        var config = WebPage.Configuration()
+        config.websiteDataStore = store
+        let page = WebPage(configuration: config)
+        for try await event in page.load(html: "<!doctype html>", baseURL: url) {
+            if event == .finished { break }
+        }
+        let origin = try await page.callJavaScript("return self.origin + '/'")
+        XCTAssertEqual(origin as? String, url.absoluteString)
+        return page
+    }
+
+    private static let seedIndexedDB = """
+        for (const name of names) {
+            await new Promise((resolve, reject) => {
+                const request = indexedDB.open(name, 1);
+                request.onupgradeneeded = () => request.result.createObjectStore('values').put(marker, 1);
+                request.onerror = () => reject(request.error);
+                request.onsuccess = () => { request.result.close(); resolve(); };
+            });
+        }
+        """
+
+    private func seedDatabase(in store: WKWebsiteDataStore, at url: URL) async throws {
+        let page = try await storagePage(in: store, at: url)
+        _ = try await page.callJavaScript(Self.seedIndexedDB, arguments: ["names": ["filters"], "marker": "protected"])
+    }
+
+    private func databaseNames(in store: WKWebsiteDataStore, at url: URL) async throws -> [String] {
+        let page = try await storagePage(in: store, at: url)
+        let result = try await page.callJavaScript("return (await indexedDB.databases()).map(db => db.name)")
+        return try XCTUnwrap(result as? [String])
+    }
+
+    func testExtensionReusesIndexedDBAcrossLaunchesAndKeepsProfilesSeparate() async throws {
+        let id = UUID().uuidString
+        let suite = "dev.athas.browser.tests.origins." + id
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: id)
+        let directory = folder.appending(path: id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try """
+        {"manifest_version":3,"name":"Storage Test","version":"1.0","action":{"default_popup":"popup.html"}}
+        """.write(to: directory.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
+        try "<!doctype html><title>Storage</title>".write(to: directory.appending(path: "popup.html"),
+                                                         atomically: true, encoding: .utf8)
+        let record = InstalledExtension(id: id, source: .file, name: "Storage Test", version: "1.0")
+        for prefix in ["", "other."] {
+            defaults.set(try JSONEncoder().encode([record]), forKey: prefix + WebExtensionStore.storageKey)
+        }
+
+        let data = WKWebsiteDataStore.nonPersistent()
+        let otherData = WKWebsiteDataStore.nonPersistent()
+        let profile = testExtensionProfile(in: self)
+        let other = testExtensionProfile(in: self)
+        // Simulate a profile created before Athas saved origins. WebKit picked its host.
+        let legacy = WebExtensionStore(defaults: nil, folder: nil, persistentID: profile, dataStore: data)
+        let original = try await WKWebExtensionContext(for: WKWebExtension(resourceBaseURL: directory))
+        original.uniqueIdentifier = id
+        try legacy.controller.load(original)
+        try legacy.controller.unload(original)
+        for (prefix, expected) in [("", 1), ("", 2), ("other.", 1), ("", 3)] {
+            let store = WebExtensionStore(defaults: defaults, keyPrefix: prefix, folder: folder,
+                                          persistentID: prefix.isEmpty ? profile : other,
+                                          dataStore: prefix.isEmpty ? data : otherData)
+            let context = try await loadedContext(in: store, id: id)
+            defer { try? store.controller.unload(context) }
+            XCTAssertEqual(context.baseURL == original.baseURL, prefix.isEmpty)
+            let popup = try XCTUnwrap(context.action(for: nil)?.popupWebView)
+            try await waitUntil { popup.title == "Storage" && !popup.isLoading }
+            let visits = try await popup.callAsyncJavaScript("""
+                return await new Promise((resolve, reject) => {
+                    const request = indexedDB.open("test", 1);
+                    request.onupgradeneeded = () => request.result.createObjectStore("visits");
+                    request.onerror = () => reject(request.error);
+                    request.onsuccess = () => {
+                        const db = request.result;
+                        const tx = db.transaction("visits", "readwrite");
+                        const visits = tx.objectStore("visits");
+                        const count = visits.count();
+                        count.onsuccess = () => visits.put(true, count.result);
+                        tx.oncomplete = () => { db.close(); resolve(count.result + 1); };
+                        tx.onabort = () => reject(tx.error);
+                    };
+                });
+                """, contentWorld: .page)
+            XCTAssertEqual(visits as? Int, expected)
+        }
     }
 
     private func loadedContext(in store: WebExtensionStore, id: String) async throws -> WKWebExtensionContext {
@@ -590,7 +946,8 @@ final class InstalledAdBlockerTests: XCTestCase {
         let id = "bgnkhhnnamicmpeenaelnjfhikgbkllg"
         let folder = URL(filePath: path)
         let bundle = try await WKWebExtension(resourceBaseURL: folder.appending(path: id))
-        var record = InstalledExtension(id: id, source: .file, name: "AdGuard", version: bundle.version)
+        var record = InstalledExtension(id: id, source: .chromeWebStore(id: id), name: "AdGuard", version: bundle.version)
+        record.lastUpdateCheck = .now
         record.grantedPermissions = bundle.requestedPermissions.map(\.rawValue)
         record.grantedMatchPatterns = bundle.allRequestedMatchPatterns.map(\.string)
         let suite = "dev.athas.browser.bench." + profile.uuidString
@@ -625,6 +982,7 @@ final class InstalledAdBlockerTests: XCTestCase {
         await store.waitForRegistration()
         let context = try XCTUnwrap(store.contexts[id], "\(store.loadErrors)")
         print("BENCH registration", restore ? "restore" : "open", began.duration(to: .now))
+        print("BENCH origin", context.baseURL)
         let first = try await waitFor(view, script: "document.body?.dataset.ad && document.body.dataset.control === 'loaded'", seconds: 15)
         let result = try await view.evaluateJavaScript("document.body.dataset.ad") as? String
         print("BENCH first", first, result ?? "missing", began.duration(to: .now))
@@ -634,6 +992,7 @@ final class InstalledAdBlockerTests: XCTestCase {
         let ready = try await waitFor(popup, script: "!!document.querySelector('button.popup-header__button[title]') && !!document.querySelector('button .action__title')", seconds: 65)
         print("BENCH popup", ready, began.duration(to: .now))
         XCTAssertTrue(ready)
+        try await waitUntil { store.record(withID: id)?.optimizedRulesVersion == bundle.version }
         let summary = try await popup.callAsyncJavaScript("""
             const api = browser.declarativeNetRequest;
             return JSON.stringify([await api.getEnabledRulesets(),(await api.getDynamicRules()).length,
@@ -662,12 +1021,29 @@ final class InstalledAdBlockerTests: XCTestCase {
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.copyItem(at: fixture, to: temporary)
         defer { try? FileManager.default.removeItem(at: temporary) }
+        let rules = try XCTUnwrap(ExtensionRuleStorage.directory(in: temporary, storeID: id))
+        func allocatedBytes() -> Int64 {
+            guard let files = FileManager.default.enumerator(atPath: rules.path) else { return 0 }
+            var total: Int64 = 0
+            for case let path as String in files {
+                var info = stat()
+                if lstat(rules.appending(path: path).path, &info) == 0 { total += info.st_blocks * 512 }
+            }
+            return total
+        }
+        let before = allocatedBytes()
+        let completed = await ExtensionRuleStorage.shared.compress(in: rules)
+        XCTAssertTrue(completed)
+        let after = allocatedBytes()
+        print("STORAGE \(id) \(before) -> \(after)")
+        XCTAssertLessThanOrEqual(after, before)
         try ExtensionCompatibility.patch(directory: temporary, extensionID: id)
         let server = try await startTestServer()
         defer { server.cancel() }
         let port = try XCTUnwrap(server.port?.rawValue)
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
         let dataStoreID = UUID()
+        print("Test extension profile: \(dataStoreID)")
         let dataStore = WKWebsiteDataStore(forIdentifier: dataStoreID)
         addTeardownBlock {
             for _ in 0..<20 {

@@ -20,6 +20,9 @@ struct InstalledExtension: Codable, Identifiable, Hashable {
     var source: Source
     var name: String
     var version: String?
+    /// The web origin for IndexedDB and localStorage, private to this installation in this profile.
+    var originID: UUID?
+    var optimizedRulesVersion: String?
     var isEnabled = true
     var grantedPermissions: [String] = []
     var grantedMatchPatterns: [String] = []
@@ -41,6 +44,7 @@ struct InstalledExtension: Codable, Identifiable, Hashable {
 @Observable
 final class WebExtensionStore {
     nonisolated static let storageKey = "webExtensions"
+    nonisolated static let pendingIndexedDBKey = "webExtensions.pendingIndexedDB"
     nonisolated static let folderName = "Extensions"
     nonisolated static let log = Logger(subsystem: "dev.athas.browser", category: "extensions")
     /// How often extensions from the Chrome Web Store are checked for a newer version.
@@ -58,6 +62,7 @@ final class WebExtensionStore {
     @ObservationIgnored private var loggedRuntimeErrors: [String: Set<String>] = [:]
     @ObservationIgnored private var startup: Task<Void, Never>?
     @ObservationIgnored private var loadAttempts: [String: UUID] = [:]
+    @ObservationIgnored private var removingRuntimeIDs: Set<String> = []
     @ObservationIgnored private var resourceCopies: [String: SafariResources] = [:]
     let controller: WKWebExtensionController
     /// Whether extensions can be installed, which needs a folder to keep them in.
@@ -72,6 +77,7 @@ final class WebExtensionStore {
     @ObservationIgnored private let delegate = WebExtensionControllerDelegate()
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let defaultsKey: String
+    @ObservationIgnored private let pendingKey: String
     @ObservationIgnored private let folder: URL?
     @ObservationIgnored private var openWindowIDs: Set<ObjectIdentifier> = []
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -83,6 +89,7 @@ final class WebExtensionStore {
          dataStore: WKWebsiteDataStore) {
         self.defaults = defaults
         defaultsKey = keyPrefix + Self.storageKey
+        pendingKey = keyPrefix + Self.pendingIndexedDBKey
         self.folder = folder
         canInstall = folder != nil
         let configuration = persistentID.map { WKWebExtensionController.Configuration(identifier: $0) }
@@ -97,7 +104,8 @@ final class WebExtensionStore {
         delegate.store = self
         controller.delegate = delegate
         observeWindowsAndPermissions()
-        guard !installed.isEmpty else { return }
+        let pending = pendingOrigins
+        guard !installed.isEmpty || !pending.isEmpty else { return }
         let enabled = installed.filter(\.isEnabled)
         if !enabled.isEmpty {
             startup = Task {
@@ -107,6 +115,7 @@ final class WebExtensionStore {
         }
         Task {
             await waitForRegistration()
+            for id in pending { await removeIndexedDB(for: id) }
             await checkForUpdates()
         }
     }
@@ -140,7 +149,8 @@ final class WebExtensionStore {
     /// Downloads an extension from the Chrome Web Store and asks the user to add it. Adding one that's installed
     /// updates it.
     func installFromChromeWebStore(_ storeID: String, in window: NSWindow?) async {
-        guard canInstall, ChromeWebStore.isExtensionID(storeID), !installingStoreIDs.contains(storeID) else { return }
+        guard canInstall, ChromeWebStore.isExtensionID(storeID), !installingStoreIDs.contains(storeID),
+              !removingRuntimeIDs.contains(storeID) else { return }
         installingStoreIDs.insert(storeID)
         defer { installingStoreIDs.remove(storeID) }
         do {
@@ -198,9 +208,16 @@ final class WebExtensionStore {
         if !confirmed {
             guard await WebExtensionPrompts.confirmInstall(webExtension, in: window) else { return }
         }
-        unload(id)
         var record = InstalledExtension(id: id, source: source, name: Self.name(of: webExtension),
                                         version: webExtension.version)
+        guard !removingRuntimeIDs.contains(Self.runtimeIdentifier(for: record)) else { return }
+        unload(id)
+        // Updating keeps the existing origin. A fresh install gets a new one, even for the same store ID.
+        if let previous = self.record(withID: id) {
+            record.originID = previous.originID
+        } else {
+            record.originID = UUID()
+        }
         record.grantedPermissions = webExtension.requestedPermissions.map(\.rawValue).sorted()
         record.grantedMatchPatterns = webExtension.allRequestedMatchPatterns.map(\.string).sorted()
         record.lastUpdateCheck = .now
@@ -231,22 +248,109 @@ final class WebExtensionStore {
 
     /// Removes an extension with its files and the data it stored.
     func remove(_ id: String) async {
-        guard let record = record(withID: id) else { return }
+        guard let record = record(withID: id), Self.isStorageComponent(id) else { return }
         let context = contexts[id]
+        let runtimeID = context?.uniqueIdentifier ?? Self.runtimeIdentifier(for: record)
+        guard removingRuntimeIDs.insert(runtimeID).inserted else { return }
+        defer { removingRuntimeIDs.remove(runtimeID) }
+        // Capture the legacy origin before removing WebKit's State.plist.
+        let storage = webKitDirectory(for: runtimeID)
+        let origin = record.originID ?? storage.flatMap(Self.previousOrigin)
         unload(id)
         installed.removeAll { $0.id == id }
-        loadErrors[id] = nil
         save()
         // An app's extension stays in the app.
         let hasOwnFiles = if case .app = record.source { false } else { true }
         if hasOwnFiles, let folder {
-            try? FileManager.default.removeItem(at: folder.appending(path: id))
-            try? FileManager.default.removeItem(at: folder.appending(path: "\(id).zip"))
+            Self.removeFiles(at: folder.appending(component: id))
+            Self.removeFiles(at: folder.appending(component: "\(id).zip"))
         }
-        if let context,
-           let dataRecord = await controller.dataRecord(ofTypes: WKWebExtensionController.allExtensionDataTypes,
-                                                        for: context) {
-            await controller.removeData(ofTypes: WKWebExtensionController.allExtensionDataTypes, from: [dataRecord])
+        // A disabled or failed extension has no live context. Match WebKit's identifier, never its display name.
+        guard !installed.contains(where: { Self.runtimeIdentifier(for: $0) == runtimeID }),
+              !controller.extensionContexts.contains(where: { $0.uniqueIdentifier == runtimeID }) else { return }
+        if let origin { pendingOrigins.insert(origin) }
+        if let storage { await removeStorage(at: storage, runtimeID: runtimeID, context: context) }
+        if let origin { await removeIndexedDB(for: origin) }
+    }
+
+    private func removeStorage(at storage: URL, runtimeID: String, context: WKWebExtensionContext?) async {
+        let types = WKWebExtensionController.allExtensionDataTypes
+        let dataRecord: WKWebExtension.DataRecord?
+        if let context {
+            dataRecord = await controller.dataRecord(ofTypes: types, for: context)
+        } else {
+            dataRecord = await controller.dataRecords(ofTypes: types).first { $0.uniqueIdentifier == runtimeID }
+        }
+        if let dataRecord { await controller.removeData(ofTypes: types, from: [dataRecord]) }
+
+        // WebKit leaves State.plist, compiled rules and SQLite sidecars behind after removeData.
+        Self.removeFiles(at: storage)
+    }
+
+    // An options page can keep an IndexedDB connection open past unload. Retry that exact
+    // installation's origin next launch, including when the last extension was removed.
+    private var pendingOrigins: Set<UUID> {
+        get { Set((defaults?.stringArray(forKey: pendingKey) ?? []).compactMap(UUID.init(uuidString:))) }
+        set {
+            if newValue.isEmpty { defaults?.removeObject(forKey: pendingKey) }
+            else { defaults?.set(newValue.map(\.uuidString), forKey: pendingKey) }
+        }
+    }
+
+    private static func baseURL(for origin: UUID) -> URL {
+        URL(string: "webkit-extension://\(origin.uuidString.lowercased())/")!
+    }
+
+    private func ownsOrigin(_ origin: UUID) -> Bool {
+        let url = Self.baseURL(for: origin)
+        if controller.extensionContexts.contains(where: { $0.baseURL == url }) { return true }
+        return installed.contains { record in
+            if let id = record.originID { return id == origin }
+            let storage = webKitDirectory(for: Self.runtimeIdentifier(for: record))
+            return storage.flatMap(Self.previousOrigin) == origin
+        }
+    }
+
+    private func removeIndexedDB(for origin: UUID) async {
+        // A pending removal must never clear a live or disabled installation's databases.
+        guard !ownsOrigin(origin) else {
+            pendingOrigins.remove(origin)
+            return
+        }
+
+        // Run only our own script in a blank document scoped to the profile and extension origin.
+        let url = Self.baseURL(for: origin)
+        var config = WebPage.Configuration()
+        config.websiteDataStore = controller.configuration.defaultWebsiteDataStore
+        let page = WebPage(configuration: config)
+        do {
+            for try await event in page.load(html: "<!doctype html>", baseURL: url) {
+                if event == .finished { break }
+            }
+            let cleared = try await page.callJavaScript("""
+                if (self.origin + '/' !== expected) return false;
+                const databases = await indexedDB.databases();
+                const results = await Promise.all(databases.map(({name}) => new Promise(resolve => {
+                    const request = indexedDB.deleteDatabase(name);
+                    request.onsuccess = () => resolve(true);
+                    request.onblocked = request.onerror = () => resolve(false);
+                })));
+                return results.every(Boolean) && !(await indexedDB.databases()).length;
+                """, arguments: ["expected": url.absoluteString], contentWorld: .defaultClient)
+            if cleared as? Bool == true { pendingOrigins.remove(origin) }
+        } catch {
+            Self.log.error("Couldn’t clear extension IndexedDB: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    private static func removeFiles(at url: URL) {
+        guard url.resolvingSymlinksInPath().path == url.standardizedFileURL.path else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+            return
+        } catch {
+            log.error("Couldn’t remove extension files: \(error.localizedDescription, privacy: .private)")
         }
     }
 
@@ -317,6 +421,7 @@ final class WebExtensionStore {
         defer { try? FileManager.default.removeItem(at: staged) }
         guard let candidate = try? await WKWebExtension(resourceBaseURL: staged),
               let newVersion = candidate.version,
+              let current = self.record(withID: record.id), current.originID == record.originID,
               Self.isVersion(newVersion, newerThan: record.version) else { return }
         let asked = Set(candidate.requestedPermissions.map(\.rawValue))
         let askedPatterns = Set(candidate.allRequestedMatchPatterns.map(\.string))
@@ -375,6 +480,10 @@ final class WebExtensionStore {
             guard loadAttempts[id] == attempt, let record = self.record(withID: id), record.isEnabled else { return }
             let context = WKWebExtensionContext(for: webExtension)
             context.uniqueIdentifier = runtimeID
+            // runtime.id controls messaging, not the randomly generated host of a new WebKit context.
+            let storage = webKitDirectory(for: runtimeID)
+            let originID = record.originID ?? storage.flatMap(Self.previousOrigin) ?? UUID()
+            context.baseURL = Self.baseURL(for: originID)
             context.inspectionName = record.name
             #if DEBUG
             context.isInspectable = true
@@ -397,8 +506,22 @@ final class WebExtensionStore {
             recordRuntimeErrors(context, for: id)
             loadErrors[record.id] = nil
             modify(record.id) {
+                $0.originID = originID
                 $0.name = Self.name(of: webExtension)
                 $0.version = webExtension.version ?? $0.version
+            }
+
+            if let folder, record.storeID == id, let version = webExtension.version,
+               let rules = ExtensionRuleStorage.directory(in: folder.appending(path: id), storeID: id) {
+                Task(priority: .background) {
+                    await waitForRegistration()
+                    if let storage { await ExtensionRuleStorage.shared.removeAbandonedCompilations(in: storage) }
+                    guard record.optimizedRulesVersion != version,
+                          await ExtensionRuleStorage.shared.compress(in: rules) else { return }
+                    modify(id) {
+                        if $0.originID == originID && $0.version == version { $0.optimizedRulesVersion = version }
+                    }
+                }
             }
             actionRevision += 1
         } catch {
@@ -406,6 +529,28 @@ final class WebExtensionStore {
             loadErrors[id] = error.localizedDescription
             Self.log.error("Couldn’t load \(record.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private static func isStorageComponent(_ id: String) -> Bool {
+        !id.isEmpty && !id.contains("/") && !id.contains("\0") && id != "." && id != ".."
+    }
+
+    private func webKitDirectory(for runtimeID: String) -> URL? {
+        guard let profile = controller.configuration.identifier, let bundleID = Bundle.main.bundleIdentifier,
+              Self.isStorageComponent(runtimeID) else { return nil }
+        let directory = URL.libraryDirectory.appending(path: "WebKit/\(bundleID)/WebExtensions/\(profile.uuidString)")
+            .appending(component: runtimeID)
+        guard directory.resolvingSymlinksInPath().path == directory.standardizedFileURL.path else { return nil }
+        return directory
+    }
+
+    /// Older records didn't store their origin. On first load, try to keep WebKit's last one so the
+    /// extension can open its existing databases in place. Never write to WebKit's state file.
+    private static func previousOrigin(in directory: URL) -> UUID? {
+        guard let values = NSDictionary(contentsOf: directory.appending(path: "State.plist")),
+              let url = values["LastSeenBaseURL"] as? String,
+              let host = URL(string: url)?.host(), url == "webkit-extension://\(host)/" else { return nil }
+        return UUID(uuidString: host)
     }
 
     private func unload(_ id: String) {
