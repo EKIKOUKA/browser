@@ -23,10 +23,16 @@
     "%@ Profile" : {
 
     },
+    "%@ Suggestions" : {
+
+    },
     "%lld bookmarks" : {
 
     },
     "%lld couldn’t be saved." : {
+
+    },
+    "%lld items" : {
 
     },
     "%lld minutes" : {
@@ -114,17 +120,17 @@
         }
       }
     },
-    "Added %lld of %lld visits from the last 90 days; the rest were already in history." : {
+    "Added %lld of %lld visits; the rest were already in history." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Added %1$lld of %2$lld visits from the last 90 days; the rest were already in history."
+            "value" : "Added %1$lld of %2$lld visits; the rest were already in history."
           }
         }
       }
     },
-    "Added %lld visits from the last 90 days." : {
+    "Added %lld visits." : {
 
     },
     "Adding bookmarks…" : {
@@ -230,6 +236,9 @@
 
     },
     "Bookmarks — %@" : {
+
+    },
+    "Bookmarks and History" : {
 
     },
     "Bookmarks appear here" : {
@@ -437,10 +446,25 @@
     "Copy Address" : {
 
     },
+    "Copy Addresses" : {
+
+    },
     "Copy Link" : {
 
     },
+    "Copy Object" : {
+
+    },
     "Copy Password" : {
+
+    },
+    "Copy Property Path" : {
+
+    },
+    "Copy Row" : {
+
+    },
+    "Copy Value" : {
 
     },
     "Could not save the selected download folder." : {
@@ -605,6 +629,19 @@
     "Folder unavailable" : {
 
     },
+    "Form Data" : {
+
+    },
+    "Format:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フォーマット："
+          }
+        }
+      }
+    },
     "Forward" : {
 
     },
@@ -641,13 +678,13 @@
     "Hide Password" : {
 
     },
-    "Hide Tabs" : {
-
-    },
     "History" : {
 
     },
     "History and website data" : {
+
+    },
+    "History storage is unavailable. Some visits may be missing." : {
 
     },
     "Horizontal" : {
@@ -732,6 +769,15 @@
 
     },
     "Its settings and the data it stored are removed too." : {
+
+    },
+    "JSON Request Body" : {
+
+    },
+    "JSON Response" : {
+
+    },
+    "Keep browsing history" : {
 
     },
     "Keep Contents" : {
@@ -840,16 +886,19 @@
     "No History" : {
 
     },
-    "No history from the last 90 days was found." : {
+    "No history was found." : {
 
     },
-    "No pages match “%@”." : {
+    "No JSON response available." : {
 
     },
     "No passwords are saved." : {
 
     },
     "No passwords match “%@”." : {
+
+    },
+    "No query parameters or request body." : {
 
     },
     "No Results" : {
@@ -877,6 +926,18 @@
 
     },
     "OK" : {
+
+    },
+    "One day" : {
+
+    },
+    "One month" : {
+
+    },
+    "One week" : {
+
+    },
+    "One year" : {
 
     },
     "Only on New Tabs" : {
@@ -924,8 +985,18 @@
     "Other data" : {
 
     },
-    "Pages you visit show up here." : {
+    "Page" : {
 
+    },
+    "Page Source" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ページのソース"
+          }
+        }
+      }
     },
     "Passkeys" : {
 
@@ -934,6 +1005,9 @@
 
     },
     "Passwords" : {
+
+    },
+    "Payload" : {
 
     },
     "Pin" : {
@@ -993,6 +1067,9 @@
     "Profiles" : {
 
     },
+    "Query Parameters" : {
+
+    },
     "Read and change all your data on all websites" : {
 
     },
@@ -1022,6 +1099,12 @@
 
     },
     "Reading %@’s history…" : {
+
+    },
+    "Reading response…" : {
+
+    },
+    "Record Fullscreen Display Issue" : {
 
     },
     "Reload" : {
@@ -1072,6 +1155,9 @@
     "Reopen windows from last session on launch" : {
 
     },
+    "Request Body" : {
+
+    },
     "Require a click or key press to start videos on any site. Applies to new tabs." : {
 
     },
@@ -1098,6 +1184,46 @@
     },
     "Save" : {
 
+    },
+    "Save only the HTML source of this page." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このページのHTMLソースのみを保存します。"
+          }
+        }
+      }
+    },
+    "Save the visible area as a PNG image." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表示中の範囲をPNG画像として保存します。"
+          }
+        }
+      }
+    },
+    "Save this page with its images and styles." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像とスタイルを含めてページを保存します。"
+          }
+        }
+      }
+    },
+    "Save Page As…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ページを別名で保存…"
+          }
+        }
+      }
     },
     "Save Password" : {
 
@@ -1171,9 +1297,6 @@
     "Show Passwords…" : {
 
     },
-    "Show Tabs" : {
-
-    },
     "Show Web Inspector" : {
 
     },
@@ -1189,6 +1312,9 @@
     "Sites you zoom in or out on are remembered here." : {
 
     },
+    "Six months" : {
+
+    },
     "Software update" : {
 
     },
@@ -1202,6 +1328,9 @@
 
     },
     "Suspend inactive tabs after" : {
+
+    },
+    "Switch to Tab" : {
 
     },
     "Symbol" : {
@@ -1250,9 +1379,6 @@
     "The file isn’t an extension package." : {
 
     },
-    "The last 90 days, like Browser keeps." : {
-
-    },
     "The page is trying to download a file you didn’t click. If you allow it, the site can download files until you quit Browser." : {
 
     },
@@ -1287,6 +1413,9 @@
 
     },
     "This site is told it’s in %@" : {
+
+    },
+    "Three months" : {
 
     },
     "Today" : {
@@ -1337,6 +1466,9 @@
     "Unpin Tab" : {
 
     },
+    "Until manually cleared" : {
+
+    },
     "Untitled Folder" : {
 
     },
@@ -1374,16 +1506,41 @@
     "Use Horizontal Tabs" : {
 
     },
-    "Use Horizontal Tabs (⇧⌘S)" : {
-
-    },
     "Use Selection for Find" : {
 
     },
     "Use your passkeys on websites" : {
 
     },
+    "Uses your history retention setting." : {
+
+    },
     "Vertical" : {
+
+    },
+    "View Decoded" : {
+
+    },
+    "View Parsed" : {
+
+    },
+    "View Source" : {
+
+    },
+    "View URL-encoded" : {
+
+    },
+    "Web Archive" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ウェブアーカイブ"
+          }
+        }
+      }
+    },
+    "Website" : {
 
     },
     "Website Compatibility" : {

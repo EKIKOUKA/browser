@@ -7,6 +7,29 @@ import WebKit
 final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     weak var tab: BrowserTab?
 
+    // WebKit supplies the page menu after adding the installed extensions' items.
+    @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
+    func customizeContextMenu(_ webView: WKWebView, proposedMenu menu: NSMenu,
+                              element: NSObject, userInfo: NSSecureCoding?,
+                              completionHandler: (NSMenu) -> Void) {
+        defer { completionHandler(menu) }
+
+        let identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierInspectElement")
+        guard let index = menu.items.firstIndex(where: { $0.identifier == identifier }),
+              index < menu.numberOfItems - 1 else { return }
+
+        let inspect = menu.items[index]
+        menu.removeItem(at: index)
+        if index > 0, menu.items[index - 1].isSeparatorItem,
+           menu.items[index].isSeparatorItem {
+            menu.removeItem(at: index)
+        }
+        if menu.items.last?.isSeparatorItem == false {
+            menu.addItem(.separator())
+        }
+        menu.addItem(inspect)
+    }
+
     func installRefreshControl(on web: WKWebView) {
         #if ATHAS_NATIVE_PULL_TO_REFRESH
         if #available(macOS 27.0, *), web.refreshController == nil {

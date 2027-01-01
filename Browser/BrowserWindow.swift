@@ -9,6 +9,98 @@ private struct AddressBarFrameKey: PreferenceKey {
     }
 }
 
+struct CompactNavigationFrames: PreferenceKey {
+    enum Part { case leading, tabs, trailing }
+    static let defaultValue: [Part: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [Part: Anchor<CGRect>], nextValue: () -> [Part: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+private struct FullScreenTabPreview: NSViewRepresentable {
+    let tabFrame: CGRect
+    let browserFrame: CGRect
+    let width: CGFloat
+    let card: AnyView
+
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
+
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.update(from: self)
+    }
+
+    static func dismantleNSView(_ view: AnchorView, coordinator: ()) {
+        view.hidePreview()
+    }
+
+    final class AnchorView: NSView {
+        private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                    backing: .buffered, defer: true)
+        private let host = NSHostingView(rootView: AnyView(EmptyView()))
+        private var preview: FullScreenTabPreview?
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.ignoresMouseEvents = true
+            panel.hidesOnDeactivate = true
+            host.sizingOptions = []
+            panel.contentView = host
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func update(from preview: FullScreenTabPreview) {
+            self.preview = preview
+            host.rootView = AnyView(preview.card.frame(maxWidth: .infinity, maxHeight: .infinity,
+                                                      alignment: .topLeading))
+            positionPreview()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            positionPreview()
+        }
+
+        override func layout() {
+            super.layout()
+            positionPreview()
+        }
+
+        private func positionPreview() {
+            guard let window, let preview, !bounds.isEmpty else {
+                hidePreview()
+                return
+            }
+            let tab = window.convertToScreen(convert(preview.tabFrame, to: nil))
+            let edge = BrowserChrome.edgeInset
+            let left = min(max(tab.minX, preview.browserFrame.minX + edge),
+                           preview.browserFrame.maxX - preview.width - edge)
+            let top = min(tab.minY - 6, preview.browserFrame.maxY)
+            let frame = CGRect(x: left, y: preview.browserFrame.minY, width: preview.width,
+                               height: max(1, top - preview.browserFrame.minY))
+            if panel.frame != frame { panel.setFrame(frame, display: true) }
+            // Parenting to the reveal window keeps the card above its chrome
+            // and moves it along with the toolbar during AppKit's animation.
+            if panel.parent !== window {
+                panel.parent?.removeChildWindow(panel)
+                window.addChildWindow(panel, ordered: .above)
+            }
+        }
+
+        func hidePreview() {
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+    }
+}
+
 struct BrowserWindow: View {
     let profiles: ProfileStore
     let session: SessionStore?
@@ -32,11 +124,10 @@ struct BrowserWindow: View {
     @Environment(\.openSettings) private var openSettings
     @AppStorage(BookmarksBarVisibility.storageKey) private var bookmarksBarVisibility = BookmarksBarVisibility.always
     @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.compact
-    @AppStorage(TabLayout.hiddenStorageKey) private var tabsHidden = false
 
     private var showsTopChrome: Bool { !isFullScreen || showsFullScreenAddress }
 
-    private var showsCompactTabs: Bool { tabLayout == .compact && !tabsHidden }
+    private var showsCompactTabs: Bool { tabLayout == .compact }
 
     private var isEditingCompactAddress: Bool {
         showsCompactTabs && compactAddressTabID != nil && compactAddressTabID == browser.activeTabID
@@ -88,7 +179,7 @@ struct BrowserWindow: View {
     var body: some View {
         // The main column keeps one identity across layouts, so switching layouts doesn't rebuild the page host.
         HStack(spacing: 0) {
-            if tabLayout == .vertical && !tabsHidden {
+            if tabLayout == .vertical {
                 TabStrip(browser: browser, layout: .vertical, isFullScreen: isFullScreen,
                          hoverCardTabID: $hoverCardTabID)
                     .privateChrome(browser.isPrivate)
@@ -96,7 +187,7 @@ struct BrowserWindow: View {
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
             VStack(spacing: 0) {
-                if showsTopChrome && tabLayout == .horizontal && !tabsHidden {
+                if showsTopChrome && tabLayout == .horizontal {
                     TabStrip(browser: browser, layout: .horizontal, isFullScreen: isFullScreen,
                              hoverCardTabID: $hoverCardTabID)
                         .privateChrome(browser.isPrivate)
@@ -110,6 +201,7 @@ struct BrowserWindow: View {
                 ToolbarItem(placement: .principal) {
                     navigationRow(leading: 0)
                         .frame(minWidth: 120, idealWidth: fullScreenToolbarWidth, maxWidth: fullScreenToolbarWidth)
+                        .overlayPreferenceValue(TabFrameKey.self, fullScreenHoverAnchor)
                         .tint(accent)
                 }
                 .sharedBackgroundVisibility(.hidden)
@@ -124,9 +216,7 @@ struct BrowserWindow: View {
                 .privateChrome(browser.isPrivate)
         }
         .animation(.snappy(duration: 0.25), value: tabLayout)
-        .animation(.snappy(duration: 0.25), value: tabsHidden)
         .onChange(of: tabLayout) { _, _ in hoverCardTabID = nil }
-        .onChange(of: tabsHidden) { _, _ in hoverCardTabID = nil }
         .onChange(of: showsCompactTabs) { _, _ in compactAddressTabID = nil }
         .onChange(of: isFullScreen) { _, _ in
             showsFullScreenAddress = false
@@ -213,14 +303,6 @@ struct BrowserWindow: View {
         .sheet(isPresented: $browser.isShowingImport) {
             BrowserImportView(profiles: profiles, profileID: profile.id)
         }
-        .sheet(isPresented: $browser.isShowingHistory) {
-            if let history = browser.history {
-                HistoryView(history: history) { url, inNewTab in
-                    if !inNewTab { browser.isShowingHistory = false }
-                    browser.open(url, inNewTab: inNewTab)
-                }
-            }
-        }
         .onAppear {
             profiles.register(browser)
             browser.extensions?.didOpenWindow(browser)
@@ -234,7 +316,7 @@ struct BrowserWindow: View {
             if !initialURLs.isEmpty {
                 browser.openInNewTabs(initialURLs)
             }
-            if !showsCompactTabs && browser.activeTab?.isNewTab == true {
+            if !showsCompactTabs && browser.activeTab?.isNewTab == true && browser.activeTab?.isHistory == false {
                 browser.requestAddressFocus()
             }
         }
@@ -245,11 +327,15 @@ struct BrowserWindow: View {
         if let anchor, !suggestions.isEmpty {
             GeometryReader { geometry in
                 let frame = geometry[anchor]
-                AddressSuggestionList(suggestions: suggestions, selectedIndex: selectedSuggestion) { suggestion in
-                    open(suggestion)
-                }
-                .frame(width: frame.width)
-                .offset(x: frame.minX, y: frame.maxY + 4)
+                let width = min(max(frame.width, 440), max(0, geometry.size.width - 16))
+                let x = max(8, min(frame.midX - width / 2, geometry.size.width - width - 8))
+                let y = frame.maxY + 6
+                AddressSuggestionList(suggestions: suggestions, selectedIndex: selectedSuggestion,
+                                      availableHeight: max(0, geometry.size.height - y - 8),
+                                      preview: previewSuggestion, choose: open)
+                    .frame(width: width)
+                    .offset(x: x, y: y)
+                    .task(id: typedAddress) { await fetchSuggestions(for: typedAddress) }
             }
             .transition(.opacity)
         }
@@ -262,8 +348,8 @@ struct BrowserWindow: View {
         let isAppending = text.count > typedAddress.count && text.hasPrefix(typedAddress)
         typedAddress = text
         selectedSuggestion = nil
-        suggestions = AddressSuggestions.rank(text, pages: browser.history?.pages ?? [],
-                                              bookmarks: bookmarks.bookmarks)
+        suggestions = AddressSuggestions.results(text, pages: browser.history?.pages ?? [],
+                                                 bookmarks: bookmarks.bookmarks, browser: browser, engine: .current)
         if isAppending, let completion = AddressSuggestions.inlineCompletion(of: text, with: suggestions.first) {
             completionStart = (text as NSString).length
             address = completion
@@ -272,20 +358,44 @@ struct BrowserWindow: View {
         }
     }
 
+    private func fetchSuggestions(for text: String) async {
+        let engine = SearchEngine.current
+        guard !browser.isPrivate, let url = engine.suggestionURL(for: text) else { return }
+
+        do {
+            try await Task.sleep(for: .milliseconds(220))
+            let extra = try await engine.suggestions(from: url, excluding: text)
+            guard !Task.isCancelled, typedAddress == text,
+                  let index = suggestions.firstIndex(where: { $0.kind == .search(engine) }) else { return }
+            suggestions.insert(contentsOf: extra, at: index + 1)
+            if let selectedSuggestion, selectedSuggestion > index {
+                self.selectedSuggestion = selectedSuggestion + extra.count
+            }
+        } catch {
+            // Local results remain usable offline and during rapid edits.
+        }
+    }
+
+    private func previewSuggestion(_ index: Int?) {
+        guard !suggestions.isEmpty else { return }
+        selectedSuggestion = index
+        guard let index, suggestions.indices.contains(index) else {
+            address = typedAddress
+            completionStart = nil
+            return
+        }
+        let value = suggestions[index].preview
+        completionStart = value.lowercased().hasPrefix(typedAddress.lowercased()) ? typedAddress.utf16.count : 0
+        address = value
+    }
+
     private func performAddressCommand(_ command: AddressField.Command) -> Bool {
         switch command {
         case .moveDown, .moveUp:
             guard !suggestions.isEmpty else { return false }
             let offset = command == .moveDown ? 1 : -1
             let index = (selectedSuggestion ?? -1) + offset
-            completionStart = nil
-            if index < 0 {
-                selectedSuggestion = nil
-                address = typedAddress
-            } else {
-                selectedSuggestion = min(index, suggestions.count - 1)
-                address = suggestions[min(index, suggestions.count - 1)].url.absoluteString
-            }
+            previewSuggestion(index < 0 ? nil : min(index, suggestions.count - 1))
             return true
         case .submit:
             if let selectedSuggestion, suggestions.indices.contains(selectedSuggestion) {
@@ -313,8 +423,12 @@ struct BrowserWindow: View {
         // The list can report a click more than once before it closes.
         guard !suggestions.isEmpty else { return }
         address = suggestion.url.absoluteString
-        browser.open(suggestion.url)
         finishEditingAddress()
+        if case .tab(let id) = suggestion.kind, browser.tabs.contains(where: { $0.id == id }) {
+            browser.activeTabID = id
+        } else {
+            browser.open(suggestion.url)
+        }
     }
 
     private func finishEditingAddress() {
@@ -347,7 +461,7 @@ struct BrowserWindow: View {
         }
         return AnyView(
             VStack(spacing: 0) {
-                if tabLayout == .horizontal && !tabsHidden {
+                if tabLayout == .horizontal {
                     TabStrip(browser: browser, layout: .horizontal, isFullScreen: true,
                              hoverCardTabID: $hoverCardTabID)
                         .privateChrome(browser.isPrivate)
@@ -356,6 +470,7 @@ struct BrowserWindow: View {
                               navigationLeading: BrowserChrome.edgeInset)
             }
             .background(Color(nsColor: .textBackgroundColor))
+            .overlayPreferenceValue(TabFrameKey.self, fullScreenHoverAnchor)
             .tint(accent)
         )
     }
@@ -376,18 +491,17 @@ struct BrowserWindow: View {
 
     private var fullScreenAccessoryHeight: CGFloat {
         if showsCompactTabs { return BookmarksBar.height + 4 }
-        let horizontalTabs = tabLayout == .horizontal && !tabsHidden ? BrowserChrome.tabRowHeight : 0
+        let horizontalTabs = tabLayout == .horizontal ? BrowserChrome.tabRowHeight : 0
         return horizontalTabs + BrowserChrome.navigationBarHeight
             + (showsBookmarksBar ? BookmarksBar.height + 4 : 0)
     }
 
     /// Navigation, bookmarks, and the page. In the vertical layout the sidebar supplies the leading inset.
-    /// With the tabs hidden, the navigation bar is the top row and makes room for the window controls.
     private var mainColumn: some View {
-        let leadingInset = tabLayout == .vertical && !tabsHidden ? 0 : BrowserChrome.edgeInset
+        let leadingInset = tabLayout == .vertical ? 0 : BrowserChrome.edgeInset
         let compactPage = tabLayout == .compact
         let pageShape = RoundedRectangle(cornerRadius: compactPage ? 0 : 12, style: .continuous)
-        let navigationLeading = (tabsHidden || tabLayout == .compact) && !isFullScreen
+        let navigationLeading = tabLayout == .compact && !isFullScreen
             ? BrowserChrome.windowButtonsTrailing(titlebarHeight: windowChromeHeight) + 8
             : leadingInset
 
@@ -398,7 +512,11 @@ struct BrowserWindow: View {
 
             if let tab = browser.activeTab {
                 Group {
-                    if tab.isNewTab {
+                    if tab.isHistory, let history = browser.history {
+                        HistoryView(history: history) { url, inNewTab in
+                            browser.open(url, inNewTab: inNewTab)
+                        }
+                    } else if tab.isNewTab {
                         NewTabView(bookmarks: bookmarks, browser: browser) { browser.requestAddressFocus() }
                             .privateChrome(browser.isPrivate)
                     } else {
@@ -438,8 +556,7 @@ struct BrowserWindow: View {
     private func navigationRow(leading: CGFloat) -> some View {
         VStack(spacing: 0) {
             if showsCompactTabs { Color.clear.frame(height: compactDragBandHeight) }
-            navigationBar
-                .padding(.leading, leading)
+            navigationBar(leading: leading)
                 .background(alignment: .leading) {
                     if !showsCompactTabs {
                         BrowserWindowDragArea()
@@ -469,18 +586,48 @@ struct BrowserWindow: View {
         .privateChrome(browser.isPrivate)
     }
 
+    private var usesNativeFullScreenTabs: Bool {
+        isFullScreen && !showsFullScreenAddress && tabLayout != .vertical
+    }
+
+    private func fullScreenHoverAnchor(_ tabFrames: [UUID: Anchor<CGRect>]) -> some View {
+        GeometryReader { geometry in
+            if let tab = browser.tab(withID: hoverCardTabID), let anchor = tabFrames[tab.id],
+               let browserFrame = browser.window?.frame {
+                let tabFrame = geometry[anchor]
+                let activeWidth = browser.activeTabID.flatMap { tabFrames[$0] }.map { geometry[$0].width }
+                let preferredWidth = showsCompactTabs ? (activeWidth ?? tabFrame.width) : TabHoverCard.defaultWidth
+                let width = min(preferredWidth, browserFrame.width - 2 * BrowserChrome.edgeInset)
+                if width > 0 {
+                    FullScreenTabPreview(tabFrame: tabFrame, browserFrame: browserFrame, width: width,
+                                         card: AnyView(TabHoverCard(tab: tab, isActive: tab.id == browser.activeTabID,
+                                                                    compact: showsCompactTabs, width: width)
+                                            // Clip the glass composite inside the transparent preview window.
+                                            .clipShape(TabHoverCard.shape(compact: showsCompactTabs))
+                                            .privateChrome(browser.isPrivate)))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
     private func hoverCard(tabFrames: [UUID: Anchor<CGRect>]) -> some View {
         GeometryReader { geometry in
-            if let tab = browser.tab(withID: hoverCardTabID), let anchor = tabFrames[tab.id] {
+            if !usesNativeFullScreenTabs,
+               let tab = browser.tab(withID: hoverCardTabID), let anchor = tabFrames[tab.id] {
                 let tabFrame = geometry[anchor]
+                let edge = BrowserChrome.edgeInset
+                let activeFrame = browser.activeTabID.flatMap { tabFrames[$0] }.map { geometry[$0] }
+                let preferredWidth = tabLayout == .compact
+                    ? (activeFrame?.width ?? tabFrame.width) : TabHoverCard.defaultWidth
+                let leading = tabLayout == .vertical ? tabFrame.maxX + 10 : edge
+                let cardWidth = min(preferredWidth, max(0, geometry.size.width - leading - edge))
                 let position = tabLayout == .vertical
-                    // Beside the sidebar row, kept clear of the window's bottom edge.
-                    ? CGPoint(x: tabFrame.maxX + 10,
-                              y: max(BrowserChrome.edgeInset, min(tabFrame.minY - 4, geometry.size.height - 250)))
-                    : CGPoint(x: min(max(tabFrame.minX, BrowserChrome.edgeInset),
-                                     geometry.size.width - TabHoverCard.width - BrowserChrome.edgeInset),
+                    ? CGPoint(x: leading, y: max(edge, min(tabFrame.minY - 4, geometry.size.height - 250)))
+                    : CGPoint(x: min(max(tabFrame.minX, edge), geometry.size.width - cardWidth - edge),
                               y: tabFrame.maxY + 6)
-                TabHoverCard(tab: tab, isActive: tab.id == browser.activeTabID, compact: tabLayout == .compact)
+                TabHoverCard(tab: tab, isActive: tab.id == browser.activeTabID,
+                             compact: tabLayout == .compact, width: cardWidth)
                     .offset(x: position.x, y: position.y)
                     .transition(tabLayout == .vertical ? .opacity.combined(with: .offset(x: -3))
                                                        : .opacity.combined(with: .offset(y: -3)))
@@ -519,7 +666,7 @@ struct BrowserWindow: View {
 
     private var windowChromeHeight: CGFloat {
         if showsCompactTabs { return BrowserChrome.navigationBarHeight + 2 * compactDragBandHeight }
-        return tabsHidden ? BrowserChrome.navigationBarHeight : BrowserChrome.titlebarHeight(for: tabLayout)
+        return BrowserChrome.titlebarHeight(for: tabLayout)
     }
 
     static func handleFindShortcut(_ event: NSEvent, tab: BrowserTab, in window: NSWindow) -> Bool {
@@ -553,6 +700,15 @@ struct BrowserWindow: View {
     }
 
     private static func handleBrowserShortcut(_ event: NSEvent, browser: BrowserModel) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .option, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "f",
+           let webView = browser.activeTab?.webView,
+           let eventWindow = event.window ?? NSApp.keyWindow,
+           eventWindow === browser.window || eventWindow === webView.window {
+            if !event.isARepeat { browser.recordFullscreenDisplayIssue() }
+            return true
+        }
+
         if (event.window ?? NSApp.keyWindow) === browser.window,
            let window = browser.window, NSApp.keyWindow === window,
            window.attachedSheet == nil, NSApp.modalWindow == nil,
@@ -564,6 +720,11 @@ struct BrowserWindow: View {
         guard let key = BrowserCloseCommand.shortcut(event),
               let eventWindow = event.window ?? NSApp.keyWindow else { return false }
 
+        if key == "s", eventWindow === browser.window,
+           eventWindow.attachedSheet == nil, NSApp.modalWindow == nil, browser.canSaveActivePage {
+            if !event.isARepeat { browser.saveActivePage() }
+            return true
+        }
         if key == "w" {
             guard eventWindow === browser.window || eventWindow === browser.activeTab?.webView?.window else {
                 return false
@@ -588,100 +749,164 @@ struct BrowserWindow: View {
                    + (BrowserChrome.navigationBarHeight - BrowserChrome.compactBandHeight) / 2)
     }
 
-    private var navigationBar: some View {
-        let tab = browser.activeTab
-        let isLoading = tab?.isLoading == true
+    private func navigationBar(leading: CGFloat) -> some View {
+        let rowLayout = showsCompactTabs
+            ? AnyLayout(CenteredNavigationLayout(preferredTabStripWidth: preferredTabStripWidth))
+            : AnyLayout(HStackLayout(spacing: tabLayout == .compact ? 3 : 6))
 
-        return HStack(spacing: tabLayout == .compact ? 3 : 6) {
-            if tabLayout == .compact {
-                if let tab, tab.canNavigateBack || tab.canGoForward {
-                    HStack(spacing: 0) {
-                        if tab.canNavigateBack {
-                            compactHistoryButton("chevron.left", help: String(localized: "Back (⌘[)"),
-                                                 history: Array(tab.backList.reversed())) { browser.goBack() }
-                        }
-                        if tab.canGoForward {
-                            compactHistoryButton("chevron.right", help: String(localized: "Forward (⌘])"),
-                                                 history: tab.forwardList) { browser.goForward() }
-                        }
-                    }
-                    .padding(3)
-                    .glassEffect(.regular, in: Capsule())
-                    .overlay { Capsule().strokeBorder(.primary.opacity(0.10), lineWidth: 0.5).allowsHitTesting(false) }
-                    .tint(nil)
+        return rowLayout {
+            HStack(spacing: tabLayout == .compact ? 3 : 6) {
+                navigationButtons
+                if browser.isPrivate {
+                    privateLabel
+                } else {
+                    ProfileMenu(profiles: profiles, current: profile, showsHelp: !usesNativeFullScreenTabs)
                 }
-            } else {
-                HStack(spacing: 0) {
-                    Button { browser.goBack() } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .disabled(!(tab?.canNavigateBack ?? false))
-                    .help("Back (⌘[)")
-                    .contextMenu {
-                        historyMenu(for: Array((tab?.backList ?? []).reversed()))
-                    }
-
-                    Button { browser.goForward() } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .disabled(!(tab?.canGoForward ?? false))
-                    .help("Forward (⌘])")
-                    .contextMenu {
-                        historyMenu(for: tab?.forwardList ?? [])
-                    }
-
-                    Button {
-                        if isLoading { browser.stopLoading() } else { browser.reload() }
-                    } label: {
-                        Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    .disabled(tab?.isNewTab ?? true)
-                    .help(isLoading ? "Stop Loading" : "Reload (⌘R)")
-                }
-                .buttonStyle(ChromeIconButtonStyle(size: 30))
-                .padding(2)
-                .background(Color.primary.opacity(0.035),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-
-            if browser.isPrivate {
-                privateLabel
-            } else {
-                ProfileMenu(profiles: profiles, current: profile)
-            }
+            .padding(.leading, showsCompactTabs ? leading : 0)
+            .anchorPreference(key: CompactNavigationFrames.self, value: .bounds) { [.leading: $0] }
 
             if showsCompactTabs {
                 TabStrip(browser: browser, layout: .compact, isFullScreen: isFullScreen,
                          hoverCardTabID: $hoverCardTabID,
-                         compactAddressBar: isEditingCompactAddress ? AnyView(addressBar(compact: true)) : nil)
-                    .layoutPriority(1)
-                HStack(spacing: 2) {
-                    addressActions
-                }
-                .fixedSize(horizontal: true, vertical: false)
+                         compactAddressBar: isEditingCompactAddress ? AnyView(addressBar(compact: true)) : nil,
+                         addressSuggestion: previewedAddressSuggestion)
             } else {
                 addressBar(compact: false)
             }
 
-            if browser.extensions?.installed.isEmpty == false || !browser.downloads.items.isEmpty {
-                HStack(spacing: 2) {
-                    if let extensions = browser.extensions, !extensions.installed.isEmpty {
-                        ExtensionToolbar(store: extensions, browser: browser)
-                    }
-                    
-                    if !browser.downloads.items.isEmpty {
-                        DownloadsButton(downloads: browser.downloads)
-                            .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                    }
+            HStack(spacing: tabLayout == .compact ? 3 : 6) {
+                if showsCompactTabs {
+                    HStack(spacing: 2) { addressActions }
                 }
-                .padding(2)
-                .glassEffect(.regular, in: Capsule())
+                if browser.extensions?.installed.isEmpty == false || !browser.downloads.items.isEmpty {
+                    HStack(spacing: 2) {
+                        if let extensions = browser.extensions, !extensions.installed.isEmpty {
+                            ExtensionToolbar(store: extensions, browser: browser)
+                        }
+                        if !browser.downloads.items.isEmpty {
+                            DownloadsButton(downloads: browser.downloads)
+                                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        }
+                    }
+                    .padding(2)
+                    .glassEffect(.regular, in: Capsule())
+                }
+            }
+            .padding(.trailing, showsCompactTabs ? 5 : 0)
+            .fixedSize(horizontal: true, vertical: false)
+            .anchorPreference(key: CompactNavigationFrames.self, value: .bounds) { [.trailing: $0] }
+        }
+        .overlayPreferenceValue(CompactNavigationFrames.self) { frames in
+            if showsCompactTabs, !isFullScreen,
+               let leading = frames[.leading], let tabs = frames[.tabs], let trailing = frames[.trailing] {
+                GeometryReader { geometry in
+                    let band = geometry[tabs]
+                    compactDragGap(from: geometry[leading].maxX, to: band.minX, height: geometry.size.height)
+                    compactDragGap(from: band.maxX, to: geometry[trailing].minX, height: geometry.size.height)
+                }
             }
         }
-        .padding(.trailing, tabLayout == .compact ? 5 : BrowserChrome.edgeInset)
+        .padding(.leading, showsCompactTabs ? 0 : leading)
+        .padding(.trailing, showsCompactTabs ? 0 : tabLayout == .compact ? 5 : BrowserChrome.edgeInset)
         .frame(height: BrowserChrome.navigationBarHeight)
         .animation(.snappy(duration: 0.2), value: browser.downloads.items.isEmpty)
+    }
+
+    @ViewBuilder
+    private func compactDragGap(from start: CGFloat, to end: CGFloat, height: CGFloat) -> some View {
+        if end > start {
+            BrowserWindowDragArea(sharedRestoreFrame: $compactRestoreFrame)
+                .frame(width: end - start, height: height)
+                .offset(x: start)
+        }
+    }
+
+    @ViewBuilder
+    private var navigationButtons: some View {
+        let tab = browser.activeTab
+        let isLoading = tab?.isLoading == true
+
+        if tabLayout == .compact {
+            if let tab, tab.canNavigateBack || tab.canGoForward {
+                HStack(spacing: 0) {
+                    if tab.canNavigateBack {
+                        compactHistoryButton("chevron.left", help: String(localized: "Back (⌘[)"),
+                                             history: Array(tab.backList.reversed())) { browser.goBack() }
+                    }
+                    if tab.canGoForward {
+                        compactHistoryButton("chevron.right", help: String(localized: "Forward (⌘])"),
+                                             history: tab.forwardList) { browser.goForward() }
+                    }
+                }
+                .padding(3)
+                .glassEffect(.regular, in: Capsule())
+                .overlay { Capsule().strokeBorder(.primary.opacity(0.10), lineWidth: 0.5).allowsHitTesting(false) }
+                .tint(nil)
+            }
+        } else {
+            HStack(spacing: 0) {
+                Button { browser.goBack() } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .disabled(!(tab?.canNavigateBack ?? false))
+                .help("Back (⌘[)")
+                .contextMenu {
+                    historyMenu(for: Array((tab?.backList ?? []).reversed()))
+                }
+
+                Button { browser.goForward() } label: {
+                    Image(systemName: "chevron.right")
+                }
+                .disabled(!(tab?.canGoForward ?? false))
+                .help("Forward (⌘])")
+                .contextMenu {
+                    historyMenu(for: tab?.forwardList ?? [])
+                }
+
+                Button {
+                    if isLoading { browser.stopLoading() } else { browser.reload() }
+                } label: {
+                    Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .disabled(tab?.isNewTab ?? true)
+                .help(isLoading ? "Stop Loading" : "Reload (⌘R)")
+            }
+            .buttonStyle(ChromeIconButtonStyle(size: 30))
+            .padding(2)
+            .background(Color.primary.opacity(0.035),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private var preferredTabStripWidth: CGFloat {
+        let layout = CompactTabLayout.make(for: browser, width: .infinity)
+        return layout.fixedWidth + layout.contentWidth + 2 * CompactTabLayout.inset
+    }
+
+    private struct CenteredNavigationLayout: Layout {
+        let preferredTabStripWidth: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let idealWidth = subviews.reduce(CGFloat.zero) { $0 + $1.sizeThatFits(.unspecified).width }
+            return CGSize(width: proposal.width ?? idealWidth + 6, height: BrowserChrome.navigationBarHeight)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            guard subviews.count == 3 else { return }
+            let leading = subviews[0].sizeThatFits(.unspecified).width
+            let trailing = subviews[2].sizeThatFits(.unspecified).width
+            let symmetricInset = max(leading, trailing) + 3
+            // Balance the side insets only while the full tab strip fits between them.
+            let centered = bounds.width - 2 * symmetricInset >= preferredTabStripWidth
+            let start = centered ? symmetricInset : leading + 3
+            let end = centered ? symmetricInset : trailing + 3
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+            subviews[1].place(at: CGPoint(x: bounds.minX + start, y: bounds.midY), anchor: .leading,
+                              proposal: ProposedViewSize(width: max(0, bounds.width - start - end), height: bounds.height))
+            subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+        }
     }
 
     private func compactHistoryButton(_ symbol: String, help: String, history: [WKBackForwardListItem],
@@ -691,7 +916,7 @@ struct BrowserWindow: View {
                 .font(.system(size: 16, weight: .medium))
         }
         .buttonStyle(CompactHistoryButtonStyle())
-        .help(help)
+        .help(usesNativeFullScreenTabs ? "" : help)
         .accessibilityLabel(symbol == "chevron.left" ? "Back" : "Forward")
         .contextMenu { historyMenu(for: history) }
     }
@@ -710,13 +935,25 @@ struct BrowserWindow: View {
         }
     }
 
+    private var previewedAddressSuggestion: AddressSuggestion? {
+        guard let selectedSuggestion, suggestions.indices.contains(selectedSuggestion) else { return nil }
+        return suggestions[selectedSuggestion]
+    }
+
     private func addressBar(compact: Bool) -> some View {
         HStack(spacing: 7) {
             if !compact {
-                Image(systemName: browser.activeTab?.isSecure == true ? "lock.fill" : "magnifyingglass")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 14)
+                Group {
+                    if let suggestion = previewedAddressSuggestion {
+                        suggestion.addressIcon
+                    } else {
+                        Image(systemName: browser.activeTab?.isSecure == true ? "lock.fill" : "magnifyingglass")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 14)
+                .accessibilityHidden(true)
             }
             AddressField(text: $address, isFocused: $addressIsFocused, completionStart: completionStart,
                          focusRequest: browser.addressFocusRequest, blurRequest: addressBlurRequest,

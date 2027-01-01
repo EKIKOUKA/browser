@@ -145,14 +145,26 @@ struct BookmarkMenuItems: View {
         if nodes.isEmpty {
             Text("Empty")
         }
+
         ForEach(nodes) { node in
             switch node {
-            case .bookmark(let bookmark):
-                Button(Self.menuTitle(bookmark.displayTitle)) { open(bookmark.url) }
-            case .folder(let folder):
-                Menu(Self.menuTitle(folder.displayTitle)) {
-                    BookmarkMenuItems(nodes: folder.children, open: open, openAll: openAll)
-                }
+                case .bookmark(let bookmark):
+                    Button {
+                        open(bookmark.url)
+                    } label: {
+                        WebsiteMenuLabel(title: Self.menuTitle(bookmark.displayTitle), url: bookmark.url)
+                    }
+                case .folder(let folder):
+                    Menu {
+                        BookmarkMenuItems(nodes: folder.children, open: open, openAll: openAll)
+                    } label: {
+                        Label {
+                            Text(Self.menuTitle(folder.displayTitle))
+                        } icon: {
+                            Image(systemName: "folder")
+                        }
+                        .labelStyle(.titleAndIcon)
+                    }
             }
         }
         let bookmarks = BookmarkStore.bookmarks(in: nodes)
@@ -167,6 +179,20 @@ struct BookmarkMenuItems: View {
     }
 }
 
+struct WebsiteMenuLabel: View {
+    let title: String
+    let url: URL
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            FaviconStore.cachedIcon(for: url) ?? Image(systemName: "globe")
+        }
+        .labelStyle(.titleAndIcon)
+    }
+}
+
 /// What a bookmark or folder action asks the user before it changes anything.
 enum BookmarkPrompt: Identifiable, Equatable {
     /// A new folder in a folder, or on the bookmarks bar for `nil`. A bookmark moved to a new folder moves into it.
@@ -178,10 +204,10 @@ enum BookmarkPrompt: Identifiable, Equatable {
 
     var id: String {
         switch self {
-        case .newFolder(let parentID, let moving): "new \(parentID?.uuidString ?? "") \(moving?.uuidString ?? "")"
-        case .renameFolder(let id): "rename \(id)"
-        case .editBookmark(let id): "edit \(id)"
-        case .delete(let ids): "delete \(ids.map(\.uuidString).joined())"
+            case .newFolder(let parentID, let moving): "new \(parentID?.uuidString ?? "") \(moving?.uuidString ?? "")"
+            case .renameFolder(let id): "rename \(id)"
+            case .editBookmark(let id): "edit \(id)"
+            case .delete(let ids): "delete \(ids.map(\.uuidString).joined())"
         }
     }
 }
@@ -223,28 +249,29 @@ private struct BookmarkPrompts: ViewModifier {
             }
             .onChange(of: prompt) { _, prompt in
                 guard let prompt else { return }
+
                 switch prompt {
-                case .newFolder: name = String(localized: "New Folder")
-                case .renameFolder(let id): name = bookmarks.folder(withID: id)?.title ?? ""
-                case .editBookmark(let id):
-                    let bookmark = bookmarks.node(withID: id)?.bookmark
-                    name = bookmark?.title ?? ""
-                    address = bookmark?.url.absoluteString ?? ""
-                case .delete: break
+                    case .newFolder: name = String(localized: "New Folder")
+                    case .renameFolder(let id): name = bookmarks.folder(withID: id)?.title ?? ""
+                    case .editBookmark(let id):
+                        let bookmark = bookmarks.node(withID: id)?.bookmark
+                        name = bookmark?.title ?? ""
+                        address = bookmark?.url.absoluteString ?? ""
+                    case .delete: break
                 }
             }
     }
 
     private var title: String {
         switch prompt {
-        case .newFolder: String(localized: "New Folder")
-        case .renameFolder: String(localized: "Rename Folder")
-        case .editBookmark: String(localized: "Edit Bookmark")
-        case .delete(let ids):
-            ids.count == 1
-                ? String(localized: "Delete “\(bookmarks.node(withID: ids[0])?.displayTitle ?? String(localized: "Folder"))”?")
-                : String(localized: "Delete \(ids.count) Items?")
-        case nil: ""
+            case .newFolder: String(localized: "New Folder")
+            case .renameFolder: String(localized: "Rename Folder")
+            case .editBookmark: String(localized: "Edit Bookmark")
+            case .delete(let ids):
+                ids.count == 1
+                    ? String(localized: "Delete “\(bookmarks.node(withID: ids[0])?.displayTitle ?? String(localized: "Folder"))”?")
+                    : String(localized: "Delete \(ids.count) Items?")
+            case nil: ""
         }
     }
 
@@ -259,36 +286,36 @@ private struct BookmarkPrompts: ViewModifier {
     @ViewBuilder
     private func actions(for prompt: BookmarkPrompt) -> some View {
         switch prompt {
-        case .newFolder(let parentID, let moving):
-            TextField("Name", text: $name)
-            Button("Create") {
-                let folderID = bookmarks.addFolder(titled: name, in: parentID)
-                if let moving { bookmarks.move(moving, to: folderID) }
-            }
-            Button("Cancel", role: .cancel) {}
-        case .renameFolder(let id):
-            TextField("Name", text: $name)
-            Button("Rename") { bookmarks.rename(id, to: name) }
-            Button("Cancel", role: .cancel) {}
-        case .editBookmark(let id):
-            TextField("Name", text: $name)
-            TextField("Address", text: $address)
-            Button("Save") {
-                if let url = BookmarkStore.address(from: address) {
-                    bookmarks.update(id, title: name, url: url)
-                } else {
-                    bookmarks.rename(id, to: name)
+            case .newFolder(let parentID, let moving):
+                TextField("Name", text: $name)
+                Button("Create") {
+                    let folderID = bookmarks.addFolder(titled: name, in: parentID)
+                    if let moving { bookmarks.move(moving, to: folderID) }
                 }
-            }
-            Button("Cancel", role: .cancel) {}
-        case .delete(let ids):
-            Button("Delete Everything", role: .destructive) {
-                ids.forEach { bookmarks.removeFolder($0, keepingContents: false) }
-            }
-            Button("Keep Contents") {
-                ids.forEach { bookmarks.removeFolder($0, keepingContents: true) }
-            }
-            Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel) {}
+            case .renameFolder(let id):
+                TextField("Name", text: $name)
+                Button("Rename") { bookmarks.rename(id, to: name) }
+                Button("Cancel", role: .cancel) {}
+            case .editBookmark(let id):
+                TextField("Name", text: $name)
+                TextField("Address", text: $address)
+                Button("Save") {
+                    if let url = BookmarkStore.address(from: address) {
+                        bookmarks.update(id, title: name, url: url)
+                    } else {
+                        bookmarks.rename(id, to: name)
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            case .delete(let ids):
+                Button("Delete Everything", role: .destructive) {
+                    ids.forEach { bookmarks.removeFolder($0, keepingContents: false) }
+                }
+                Button("Keep Contents") {
+                    ids.forEach { bookmarks.removeFolder($0, keepingContents: true) }
+                }
+                Button("Cancel", role: .cancel) {}
         }
     }
 }
@@ -383,12 +410,21 @@ struct BookmarkFolderMenu: View {
     let ask: (BookmarkPrompt) -> Void
 
     var body: some View {
-        Button("Open All in Tabs") { openAll(folder.allBookmarks) }
-            .disabled(folder.allBookmarks.isEmpty)
+        Button("Open All in Tabs") {
+            openAll(folder.allBookmarks)
+        }
+        .disabled(folder.allBookmarks.isEmpty)
         Divider()
-        Button("Rename…") { ask(.renameFolder(folder.id)) }
-        Button("New Folder Inside…") { ask(.newFolder(parentID: folder.id)) }
+
+        Button("Rename…") {
+            ask(.renameFolder(folder.id))
+        }
+
+        Button("New Folder Inside…") {
+            ask(.newFolder(parentID: folder.id))
+        }
         BookmarkMoveMenu(id: folder.id, bookmarks: bookmarks, ask: ask)
+
         Divider()
         Button("Delete", role: .destructive) {
             if let prompt = bookmarks.delete([folder.id]) { ask(prompt) }
@@ -404,6 +440,7 @@ struct BookmarkFolderPicker: View {
     var body: some View {
         Picker("Folder", selection: $folderID) {
             Label("Bookmarks Bar", systemImage: "menubar.rectangle").tag(UUID?.none)
+
             ForEach(bookmarks.folders) { entry in
                 Label(entry.indentedTitle, systemImage: "folder").tag(UUID?.some(entry.id))
             }

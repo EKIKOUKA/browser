@@ -15,6 +15,7 @@ struct TabStrip: View {
     let isFullScreen: Bool
     @Binding var hoverCardTabID: UUID?
     var compactAddressBar: AnyView? = nil
+    var addressSuggestion: AddressSuggestion? = nil
     @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.compact
 
     @State private var hoveredTabID: UUID?
@@ -37,8 +38,8 @@ struct TabStrip: View {
                 case .horizontal: horizontalStrip
                 case .compact:
                     CompactTabStrip(browser: browser, hoveredTabID: $hoveredTabID,
-                                    addressBar: compactAddressBar, row: { tab, index, width, clip in
-                        tabItem(for: tab, at: index, width: width, clip: clip)
+                                    addressBar: compactAddressBar, row: { tab, index, width, clip, isDragging in
+                        tabItem(for: tab, at: index, width: width, clip: clip, isDragging: isDragging)
                     }, onDragStart: { id in
                         hoverCardTabID = nil
                         suppressedHoverCardTabID = id
@@ -182,7 +183,7 @@ struct TabStrip: View {
                     Image(systemName: "rectangle.topthird.inset.filled")
                 }
                 .buttonStyle(ChromeIconButtonStyle(size: 28))
-                .help("Use Horizontal Tabs (⇧⌘S)")
+                .help("Use Horizontal Tabs")
                 .accessibilityLabel("Use Horizontal Tabs")
                 
                 Button {
@@ -246,12 +247,12 @@ struct TabStrip: View {
     }
 
     private func tabItem(for tab: BrowserTab, at index: Int, width: CGFloat?,
-                         clip: TabClip = TabClip()) -> some View {
+                         clip: TabClip = TabClip(), isDragging: Bool = false) -> some View {
         let isActive = browser.activeTabID == tab.id
         let isHovered = hoveredTabID == tab.id
         let showsAddress = layout == .compact && isActive && isEditingAddress
         let nextTab = browser.tabs.indices.contains(index + 1) ? browser.tabs[index + 1] : nil
-        let showsSeparator = layout != .vertical && nextTab.map { next in
+        let showsSeparator = !isDragging && layout != .vertical && nextTab.map { next in
             !isActive && !isHovered && browser.activeTabID != next.id && hoveredTabID != next.id
         } ?? false
 
@@ -260,6 +261,7 @@ struct TabStrip: View {
                        isHovered: isHovered,
                        usesCompactLayout: layout == .compact,
                        showsAddress: showsAddress,
+                       addressSuggestion: showsAddress ? addressSuggestion : nil,
                        width: width,
                        height: layout == .vertical ? (tab.isPinned ? 34 : BrowserChrome.sidebarTabHeight)
                                                    : layout == .compact ? BrowserChrome.compactTabHeight : BrowserChrome.tabHeight,
@@ -400,8 +402,9 @@ private struct LegacyTabDrag: ViewModifier {
 }
 
 /// Where the compact strip's tabs go. Pure geometry: the view draws and hit-tests from the same numbers.
-private struct CompactTabLayout: Equatable {
+struct CompactTabLayout: Equatable {
     static let spacing: CGFloat = 1
+    static let inset: CGFloat = 3
 
     struct Slot: Equatable, Identifiable {
         let id: UUID
@@ -426,6 +429,53 @@ private struct CompactTabLayout: Equatable {
     var count: Int { slots.count }
     var maxOffset: CGFloat { max(0, contentWidth - viewport) }
     var active: Slot? { slots.first { $0.id == activeID } }
+
+    @MainActor
+    static func make(for browser: BrowserModel, width: CGFloat) -> CompactTabLayout {
+        let tabs = browser.tabs
+        let activeID = browser.activeTabID
+        let gap = spacing
+        let pinnedWidth: CGFloat = 40
+        let minimumTabWidth: CGFloat = 160
+        let maximumTabWidth: CGFloat = 450
+        let pinCount = browser.pinnedCount
+        let activeIsPinned = tabs.prefix(pinCount).contains { $0.id == activeID }
+        let iconOnlyCount = pinCount - (activeIsPinned ? 1 : 0)
+        let fullWidthCount = tabs.count - iconOnlyCount
+        let separatePins = CGFloat(pinCount) * (pinnedWidth + gap) + minimumTabWidth + 92 <= width
+        let fixedCount = separatePins ? pinCount : 0
+        let gapCount = fixedCount + max(0, tabs.count - fixedCount - 1)
+        let availableWidth = width - CGFloat(iconOnlyCount) * pinnedWidth - CGFloat(gapCount) * gap
+        let activeWidthBonus: CGFloat = activeID != nil && fullWidthCount > 1 ? 120 : 0
+        let tabWidth = min(maximumTabWidth - activeWidthBonus,
+                           max(minimumTabWidth,
+                               (availableWidth - activeWidthBonus) / CGFloat(max(1, fullWidthCount))))
+
+        var fixedX: CGFloat = 0
+        var scrollingX: CGFloat = 0
+        var slots: [Slot] = []
+        for (index, tab) in tabs.enumerated() {
+            let slotWidth = if tab.id == activeID {
+                tabWidth + activeWidthBonus
+            } else if tab.isPinned {
+                pinnedWidth
+            } else {
+                tabWidth
+            }
+            let fixed = index < fixedCount
+            slots.append(Slot(id: tab.id, index: index, pinned: tab.isPinned, fixed: fixed,
+                              x: fixed ? fixedX : scrollingX, width: slotWidth))
+            if fixed {
+                fixedX += slotWidth + gap
+            } else {
+                scrollingX += slotWidth + gap
+            }
+        }
+        let contentWidth = max(0, scrollingX - gap)
+        return CompactTabLayout(activeID: activeID, activeMoveRevision: browser.activeTabMoveRevision,
+                                slots: slots, fixedWidth: fixedX, contentWidth: contentWidth,
+                                viewport: min(contentWidth, max(0, width - fixedX)))
+    }
 
     func clamped(_ offset: CGFloat) -> CGFloat {
         min(maxOffset, max(0, offset))
@@ -484,9 +534,10 @@ private struct CompactTabStrip<Row: View>: View {
     let browser: BrowserModel
     @Binding var hoveredTabID: UUID?
     let addressBar: AnyView?
-    @ViewBuilder var row: (BrowserTab, Int, CGFloat, TabClip) -> Row
+    @ViewBuilder var row: (BrowserTab, Int, CGFloat, TabClip, Bool) -> Row
     let onDragStart: (UUID) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoverPoint: CGPoint?
     @State private var scrollOffset: CGFloat = 0
@@ -498,8 +549,6 @@ private struct CompactTabStrip<Row: View>: View {
         reduceMotion ? nil : .snappy(duration: 0.2)
     }
 
-    private static var inset: CGFloat { 3 }
-
     private typealias Slot = CompactTabLayout.Slot
 
     private struct Drag {
@@ -508,50 +557,9 @@ private struct CompactTabStrip<Row: View>: View {
         let destination: Int
     }
 
-    private func layout(for width: CGFloat) -> CompactTabLayout {
-        let tabs = browser.tabs
-        let activeID = browser.activeTabID
-        let gap = CompactTabLayout.spacing
-        let pinnedWidth: CGFloat = 40
-        let minimumActiveWidth: CGFloat = 300
-        let pinCount = browser.pinnedCount
-        let separatePins = CGFloat(pinCount) * (pinnedWidth + gap) + minimumActiveWidth + 92 <= width
-        let fixedCount = separatePins ? pinCount : 0
-        let fixedWidth = CGFloat(fixedCount) * (pinnedWidth + gap)
-        let activeIsPinned = fixedCount > 0 && tabs.prefix(fixedCount).contains { $0.id == activeID }
-        let regular = tabs.dropFirst(pinCount).count { $0.id != activeID }
-        let activeBudget = max(0, width - fixedWidth - (activeIsPinned ? 92 : 0))
-        let activeWidth = min(360, max(min(minimumActiveWidth, activeBudget),
-                                       activeBudget * 2.05 / (CGFloat(regular) + 2.05)))
-        let scrollingTabs = tabs.dropFirst(fixedCount)
-        let gaps = CGFloat(max(0, scrollingTabs.count - 1)) * gap
-        let unpinnedCount = scrollingTabs.count { !$0.isPinned }
-        let referenceWidth = width - fixedWidth - gaps - CGFloat(scrollingTabs.count - unpinnedCount) * pinnedWidth
-        let inactiveWidth = min(140, max(120, (referenceWidth / CGFloat(max(1, unpinnedCount))).rounded(.down))) * 1.4
-
-        var fixedX: CGFloat = 0
-        var scrollingX: CGFloat = 0
-        var slots: [Slot] = []
-        for (index, tab) in tabs.enumerated() {
-            let slotWidth = tab.id == activeID ? activeWidth : tab.isPinned ? pinnedWidth : inactiveWidth
-            let fixed = index < fixedCount
-            slots.append(Slot(id: tab.id, index: index, pinned: tab.isPinned, fixed: fixed,
-                              x: fixed ? fixedX : scrollingX, width: slotWidth))
-            if fixed {
-                fixedX += slotWidth + gap
-            } else {
-                scrollingX += slotWidth + gap
-            }
-        }
-        let contentWidth = max(0, scrollingX - gap)
-        return CompactTabLayout(activeID: activeID, activeMoveRevision: browser.activeTabMoveRevision,
-                                slots: slots, fixedWidth: fixedX, contentWidth: contentWidth,
-                                viewport: min(contentWidth, max(0, width - fixedX)))
-    }
-
     var body: some View {
         GeometryReader { geometry in
-            let layout = layout(for: max(0, geometry.size.width - 2 * Self.inset))
+            let layout = CompactTabLayout.make(for: browser, width: max(0, geometry.size.width - 2 * CompactTabLayout.inset))
             // A content shrink can leave the native offset briefly beyond the new right edge.
             // Use the final viewport for placement, while still drawing live gesture overscroll.
             let offset = scrollPhase == .idle ? layout.clamped(scrollOffset) : scrollOffset
@@ -586,18 +594,17 @@ private struct CompactTabStrip<Row: View>: View {
                 .clipped()
             }
             .coordinateSpace(name: "CompactTabRow")
-            .padding(.horizontal, Self.inset)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CompactTabLayout.inset)
             .overlay(alignment: .leading) { addressEditor(in: layout, offset: offset) }
             .contentShape(Capsule())
             .onContinuousHover { phase in
                 switch phase {
-                case .active(let point):
-                    hoverPoint = point
-                    updateHover(at: point, in: layout, offset: offset)
-                case .ended:
-                    hoverPoint = nil
-                    hoveredTabID = nil
+                    case .active(let point):
+                        hoverPoint = point
+                        updateHover(at: point, in: layout, offset: offset)
+                    case .ended:
+                        hoverPoint = nil
+                        hoveredTabID = nil
                 }
             }
             .onChange(of: layout) { old, new in
@@ -611,7 +618,8 @@ private struct CompactTabStrip<Row: View>: View {
             }
             .clipShape(Capsule())
             .background(Color.primary.opacity(0.095), in: Capsule())
-            .frame(maxHeight: .infinity)
+            .anchorPreference(key: CompactNavigationFrames.self, value: .bounds) { [.tabs: $0] }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(height: BrowserChrome.navigationBarHeight)
     }
@@ -623,11 +631,17 @@ private struct CompactTabStrip<Row: View>: View {
         let shift = dragOffset(for: slot)
         let hidden = layout.hidden(in: slot, at: x + shift, offset: offset, underDocked: drag == nil)
         let peers = layout.slots.filter { $0.fixed == slot.fixed }
+        let clip = TabClip(leading: hidden.leading, trailing: hidden.trailing)
 
-        return row(browser.tabs[slot.index], slot.index, slot.width,
-                   TabClip(leading: hidden.leading, trailing: hidden.trailing))
+        let isDragging = drag?.source.id == slot.id
+
+        return row(browser.tabs[slot.index], slot.index, slot.width, clip, isDragging)
             .background {
-                if docked {
+                if !selected, isDragging {
+                    Capsule()
+                        .fill(Color(white: colorScheme == .dark ? 0.24 : 0.88).opacity(0.9))
+                        .mask { clip.fill(.black) }
+                } else if docked {
                     Capsule().fill(Color(nsColor: .windowBackgroundColor))
                 }
             }
@@ -659,12 +673,12 @@ private struct CompactTabStrip<Row: View>: View {
     private func addressEditor(in layout: CompactTabLayout, offset: CGFloat) -> some View {
         if let addressBar, let slot = layout.active {
             let x = layout.position(of: slot, offset: offset)
-            let leading = BrowserChrome.compactTabInset + BrowserChrome.compactIconSlot + 5
+            let leading = BrowserChrome.compactTabInset + BrowserChrome.compactIconSlot + BrowserChrome.compactIconSpacing
             // Laid over the active tab rather than inside it, so it stays put while the tab redraws.
             addressBar
                 .frame(width: max(0, slot.width - leading - 6), height: BrowserChrome.compactTabHeight - 8)
                 .clipped()
-                .offset(x: Self.inset + x + leading + dragOffset(for: slot))
+                .offset(x: CompactTabLayout.inset + x + leading + dragOffset(for: slot))
                 .transition(.identity)
                 .transaction {
                     // Keep the editor and its caret aligned with the active tab.
@@ -681,7 +695,7 @@ private struct CompactTabStrip<Row: View>: View {
             return
         }
 
-        let x = point.x - Self.inset
+        let x = point.x - CompactTabLayout.inset
         // The visible parts of the tabs don't overlap, so at most one is under the pointer.
         hoveredTabID = layout.slots.first { slot in
             let start = layout.position(of: slot, offset: offset)
@@ -766,6 +780,7 @@ private struct TabItem: View {
     let isHovered: Bool
     let usesCompactLayout: Bool
     let showsAddress: Bool
+    var addressSuggestion: AddressSuggestion? = nil
     /// A fixed width in the tab strip, or `nil` to fill the sidebar.
     let width: CGFloat?
     let height: CGFloat
@@ -849,7 +864,11 @@ private struct TabItem: View {
         if usesCompactLayout {
             HStack(spacing: BrowserChrome.compactIconSpacing) {
                 Group {
-                    if isHovered {
+                    if let addressSuggestion {
+                        addressSuggestion.addressIcon
+                            .accessibilityHidden(true)
+                            .transition(.identity)
+                    } else if isHovered {
                         closeButton
                     } else {
                         TabIcon(tab: tab, isActive: isActive)
@@ -1006,7 +1025,7 @@ private struct TabIcon: View {
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
             } else {
-                Image(systemName: "globe")
+                Image(systemName: "magnifyingglass")
                     .resizable()
                     .scaledToFit()
                     .fontWeight(.light)
@@ -1022,18 +1041,23 @@ struct TabHoverCard: View {
     let isActive: Bool
     let compact: Bool
 
-    static let width: CGFloat = 280
+    let width: CGFloat
+
+    static let defaultWidth: CGFloat = 280
+
+    static func shape(compact: Bool) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: compact ? 20 : 12, style: .continuous)
+    }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? 20 : 12, style: .continuous)
+        let shape = Self.shape(compact: compact)
 
         let content = VStack(alignment: .leading, spacing: 0) {
             if (compact || !isActive), !tab.isNewTab, let thumbnail = tab.thumbnail {
                 thumbnail
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: Self.width, height: 156, alignment: .top)
-                    .clipped()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: width)
                 Divider()
             }
 
@@ -1058,7 +1082,7 @@ struct TabHoverCard: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
-        .frame(width: Self.width, alignment: .leading)
+        .frame(width: width, alignment: .leading)
         if compact {
             content
                 .clipShape(shape)

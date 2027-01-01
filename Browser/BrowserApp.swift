@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 import SystemConfiguration
+import UniformTypeIdentifiers
+import WebKit
 
 @main
 struct BrowserApp: App {
@@ -88,7 +90,6 @@ private struct BrowserCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(BookmarksBarVisibility.storageKey) private var bookmarksBarVisibility = BookmarksBarVisibility.always
     @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.compact
-    @AppStorage(TabLayout.hiddenStorageKey) private var tabsHidden = false
 
     /// The focused window's profile, or the one that opened it if it's private, or else the default profile.
     private var profile: ProfileData {
@@ -159,6 +160,11 @@ private struct BrowserCommands: Commands {
         CommandGroup(replacing: .importExport) {
             Button("Import From Browser…") { browser?.isShowingImport = true }
                 .disabled(browser == nil)
+        }
+        CommandGroup(after: .saveItem) {
+            Button("Save Page As…") { browser?.saveActivePage() }
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(browser?.canSaveActivePage != true)
         }
         CommandGroup(replacing: .printItem) {
             Button("Print…") { browser?.printActivePage() }
@@ -243,13 +249,6 @@ private struct BrowserCommands: Commands {
                     Text(layout.title).tag(layout)
                 }
             }
-            Button(tabLayout.toggled.menuTitle) {
-                tabLayout = tabLayout.toggled
-                tabsHidden = false
-            }
-            .keyboardShortcut("s", modifiers: [.command, .shift])
-            Button(tabsHidden ? "Show Tabs" : "Hide Tabs") { tabsHidden.toggle() }
-                .keyboardShortcut("s", modifiers: .command)
             Divider()
             Picker("Bookmarks Bar", selection: $bookmarksBarVisibility) {
                 ForEach(BookmarksBarVisibility.allCases) { visibility in
@@ -280,7 +279,9 @@ private struct BrowserCommands: Commands {
             if !recentVisits.isEmpty {
                 Divider()
                 ForEach(recentVisits) { visit in
-                    Button(Self.menuTitle(visit.displayTitle)) { browser?.open(visit.url) }
+                    Button { browser?.open(visit.url) } label: {
+                        WebsiteMenuLabel(title: Self.menuTitle(visit.displayTitle), url: visit.url)
+                    }
                 }
             }
 
@@ -290,8 +291,11 @@ private struct BrowserCommands: Commands {
                     ForEach(devices) { device in
                         Section(device.name) {
                             ForEach(device.tabs, id: \.self) { tab in
-                                Button(Self.menuTitle(tab.title.isEmpty ? tab.url.absoluteString : tab.title)) {
+                                Button {
                                     browser?.open(tab.url, inNewTab: true)
+                                } label: {
+                                    WebsiteMenuLabel(title: Self.menuTitle(tab.title.isEmpty ? tab.url.absoluteString : tab.title),
+                                                     url: tab.url)
                                 }
                             }
                         }
@@ -300,7 +304,7 @@ private struct BrowserCommands: Commands {
             }
 
             Divider()
-            Button("Show All History") { browser?.isShowingHistory.toggle() }
+            Button("Show All History") { browser?.showHistory() }
                 .keyboardShortcut("y", modifiers: .command)
                 .disabled(browser?.history == nil)
             Button("Clear History and Website Data…") { browser?.isShowingClearData = true }
@@ -324,6 +328,9 @@ private struct BrowserCommands: Commands {
             }
         }
         CommandMenu("Develop") {
+            Button("Record Fullscreen Display Issue") { browser?.recordFullscreenDisplayIssue() }
+                .keyboardShortcut("f", modifiers: [.command, .option, .shift])
+                .disabled(browser?.activeTab?.webView == nil)
             Button("Show Web Inspector") { browser?.showWebInspector() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(browser?.activeTab?.isNewTab != false)
@@ -332,5 +339,130 @@ private struct BrowserCommands: Commands {
 
     private static func menuTitle(_ title: String) -> String {
         title.count > 60 ? String(title.prefix(59)) + "…" : title
+    }
+}
+
+@MainActor
+enum PageSaveFormat: Int, CaseIterable {
+    case source, archive, png
+
+    var title: String {
+        switch self {
+        case .source: String(localized: "Page Source")
+        case .archive: String(localized: "Web Archive")
+        case .png: "PNG"
+        }
+    }
+
+    var type: UTType {
+        switch self {
+        case .source: .html
+        case .archive: UTType(filenameExtension: "webarchive") ?? UTType(exportedAs: "com.apple.webarchive")
+        case .png: .png
+        }
+    }
+
+    func data(from web: WKWebView) async throws -> Data {
+        if self == .png {
+            let image = try await web.takeSnapshot(configuration: nil)
+            guard let tiff = image.tiffRepresentation,
+                  let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+            else { throw CocoaError(.fileWriteUnknown) }
+            return data
+        }
+
+        if self == .archive {
+            return try await withCheckedThrowingContinuation { continuation in
+                web.createWebArchiveData { continuation.resume(with: $0) }
+            }
+        }
+
+        // Archives serialize the live DOM. Read the original bytes without repeating the request.
+        let selector = NSSelectorFromString("_getMainResourceDataWithCompletionHandler:")
+        guard web.responds(to: selector) else { throw CocoaError(.featureUnsupported) }
+        return try await withCheckedThrowingContinuation { continuation in
+            let completion: @convention(block) (NSData?, NSError?) -> Void = { data, error in
+                if let data {
+                    continuation.resume(returning: data as Data)
+                } else {
+                    continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown) as NSError)
+                }
+            }
+            web.perform(selector, with: completion)
+        }
+    }
+}
+
+extension BrowserModel {
+    var canSaveActivePage: Bool {
+        guard let tab = activeTab else { return false }
+        return !tab.isNewTab && !tab.isHistory && tab.url != nil && tab.webView != nil
+    }
+
+    func saveActivePage() {
+        guard canSaveActivePage, let web = activeTab?.webView,
+              let host = window ?? web.window, host.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        PageSavePanel().show(for: web, in: host)
+    }
+}
+
+@MainActor
+private final class PageSavePanel: NSObject {
+    private let panel = NSSavePanel()
+    private let picker = NSPopUpButton()
+    private let detail = NSTextField(labelWithString: "")
+    private var format: PageSaveFormat = .source
+
+    func show(for web: WKWebView, in window: NSWindow) {
+        let title = web.title?.isEmpty == false ? web.title : web.url?.host
+        panel.nameFieldStringValue = (title ?? String(localized: "Page")).replacingOccurrences(of: "/", with: "-")
+        panel.canCreateDirectories = true
+        picker.addItems(withTitles: PageSaveFormat.allCases.map(\.title))
+        picker.target = self
+        picker.action = #selector(changeFormat)
+        let label = NSTextField(labelWithString: String(localized: "Format:"))
+        let row = NSStackView(views: [label, picker])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        picker.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
+        detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        detail.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [row, detail])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 76))
+        accessory.autoresizingMask = [.width]
+        accessory.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: accessory.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: accessory.centerYAnchor)
+        ])
+        panel.accessoryView = accessory
+        changeFormat()
+        let originalURL = web.url
+        panel.beginSheetModal(for: window) { [self] response in
+            guard response == .OK, let destination = panel.url else { return }
+            Task {
+                do {
+                    guard web.url == originalURL else { throw URLError(.cancelled) }
+                    let data = try await format.data(from: web)
+                    try await Task.detached { try data.write(to: destination, options: .atomic) }.value
+                } catch {
+                    await NSAlert(error: error).beginSheetModal(for: window)
+                }
+            }
+        }
+    }
+
+    @objc private func changeFormat() {
+        format = PageSaveFormat(rawValue: picker.indexOfSelectedItem) ?? .source
+        detail.stringValue = switch format {
+        case .source: String(localized: "Save only the HTML source of this page.")
+        case .archive: String(localized: "Save this page with its images and styles.")
+        case .png: String(localized: "Save the visible area as a PNG image.")
+        }
+        panel.allowedContentTypes = [format.type]
     }
 }

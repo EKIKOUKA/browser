@@ -1,12 +1,38 @@
 import Foundation
 import SwiftUI
 
-struct AddressSuggestion: Identifiable, Equatable {
+struct AddressSuggestion: Identifiable, Hashable {
     let url: URL
     let title: String
     let isBookmarked: Bool
 
-    var id: URL { url }
+    enum Kind: Hashable {
+        case best, tab(UUID), search(SearchEngine), page
+    }
+
+    var kind: Kind = .page
+    var id: Self { self }
+
+    var preview: String {
+        if case .search = kind { return title }
+        let address = url.absoluteString
+        if address.hasPrefix("https://") {
+            return String(address.dropFirst(8))
+        }
+        return address
+    }
+
+    @ViewBuilder
+    @MainActor
+    var addressIcon: some View {
+        if case .search = kind {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+        } else {
+            SiteIcon(url: url, size: 14)
+                .id(url)
+        }
+    }
 
     var displayTitle: String {
         if !title.isEmpty { return title }
@@ -87,6 +113,31 @@ enum AddressSuggestions {
         return words.allSatisfy { text.contains($0) } ? .contains : nil
     }
 
+    @MainActor
+    static func results(_ text: String, pages: [HistoryPage], bookmarks: [Bookmark],
+                        browser: BrowserModel, engine: SearchEngine) -> [AddressSuggestion] {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return [] }
+        var results: [AddressSuggestion] = []
+        var local = rank(text, pages: pages, bookmarks: bookmarks, limit: 8)
+        for tab in browser.tabs where tab.id != browser.activeTabID {
+            guard let url = tab.url, ["https", "http"].contains(url.scheme),
+                  match(query, address: strippedAddress(url), url: url, title: tab.title) != nil else { continue }
+            results.append(AddressSuggestion(url: url, title: tab.title, isBookmarked: false, kind: .tab(tab.id)))
+            local.removeAll { $0.url == url }
+            if results.count == 4 { break }
+        }
+        if !local.isEmpty {
+            var best = local.removeFirst()
+            best.kind = .best
+            results.insert(best, at: 0)
+        }
+        if let search = engine.searchURL(for: text) {
+            results.append(AddressSuggestion(url: search, title: text, isBookmarked: false, kind: .search(engine)))
+        }
+        return results + local
+    }
+
     /// Visits count for less as they age.
     static func frecency(visitCount: Int, lastVisit: Date, now: Date) -> Double {
         let days = now.timeIntervalSince(lastVisit) / (24 * 60 * 60)
@@ -126,56 +177,145 @@ enum AddressSuggestions {
     }
 }
 
-/// The suggestions shown under the address bar while typing.
+extension SearchEngine {
+    func suggestionURL(for text: String) -> URL? {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query.count >= 2, query.count <= 128,
+              !query.contains(where: { "/:@?#\\".contains($0) }),
+              BrowserAddress.url(for: query, searchEngine: self) == searchURL(for: query) else { return nil }
+
+        let endpoint = switch self {
+            case .google: "https://suggestqueries.google.com/complete/search?client=firefox"
+            case .yahooJapan: "https://search.yahooapis.jp/AssistSearchService/V2/webassistSearch?output=fxjson&fr=crmas&appid=oQsoxcyxg66enp0TYoirkKoryq6rF8bK76mW0KYxZ0v0WPLtn.Lix6wy8F_LwGWHUII-"
+            case .bing: "https://api.bing.com/qsonhs.aspx?type=cb"
+            case .duckDuckGo: "https://ac.duckduckgo.com/ac/?type=list"
+            case .ecosia: "https://ac.ecosia.org/autocomplete?type=list"
+        }
+
+        guard var parts = URLComponents(string: endpoint) else { return nil }
+        parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: self == .yahooJapan ? "p" : "q", value: query)]
+        let encoded = parts.percentEncodedQuery?.replacing("+", with: "%2B")
+        parts.percentEncodedQuery = encoded
+        return parts.url
+    }
+
+    private static let suggestionSession = URLSession(configuration: .ephemeral)
+
+    func suggestions(from url: URL, excluding text: String) async throws -> [AddressSuggestion] {
+        let (data, response) = try await Self.suggestionSession.data(for: URLRequest(url: url, timeoutInterval: 4))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
+        let json = try JSONSerialization.jsonObject(with: data)
+        let terms: [String]
+        if self == .bing {
+            guard let root = json as? [String: Any], let box = root["AS"] as? [String: Any],
+                  let groups = box["Results"] as? [[String: Any]] else { return [] }
+            terms = groups.flatMap { group in
+                let entries = group["Suggests"] as? [[String: Any]] ?? []
+                return entries.compactMap { $0["Txt"] as? String }
+            }
+        } else {
+            guard let items = json as? [Any], items.count > 1, let values = items[1] as? [String] else { return [] }
+            terms = values
+        }
+        var seen = Set([text.lowercased()])
+        var suggestions: [AddressSuggestion] = []
+        for term in terms {
+            guard !term.isEmpty, seen.insert(term.lowercased()).inserted,
+                  let target = searchURL(for: term) else { continue }
+            suggestions.append(AddressSuggestion(url: target, title: term, isBookmarked: false, kind: .search(self)))
+            if suggestions.count == 5 { break }
+        }
+        return suggestions
+    }
+}
+
 struct AddressSuggestionList: View {
     let suggestions: [AddressSuggestion]
     let selectedIndex: Int?
+    let availableHeight: CGFloat
+    let preview: (Int?) -> Void
     let choose: (AddressSuggestion) -> Void
-    @State private var hoveredID: URL?
 
-    var body: some View {
-        VStack(spacing: 1) {
-            ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
-                row(suggestion, isSelected: index == selectedIndex)
-            }
+    private func heading(at index: Int) -> String? {
+        let previous = index > 0 ? suggestions[index - 1].kind : nil
+        switch suggestions[index].kind {
+        case .best: return nil
+        case .tab:
+            if case .tab = previous { return nil }
+            return String(localized: "Switch to Tab")
+        case .search(let engine):
+            if case .search = previous { return nil }
+            return String(localized: "\(engine.title) Suggestions")
+        case .page:
+            return previous == .page ? nil : String(localized: "Bookmarks and History")
         }
-        .padding(5)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
     }
 
-    private func row(_ suggestion: AddressSuggestion, isSelected: Bool) -> some View {
-        HStack(spacing: 9) {
-            SiteIcon(url: suggestion.url, size: 16)
-            Text(suggestion.displayTitle)
-                .lineLimit(1)
-                .layoutPriority(1)
-            Text(AddressSuggestions.strippedAddress(suggestion.url))
-                .lineLimit(1)
-                .foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
-            Spacer(minLength: 0)
-            if suggestion.isBookmarked {
-                Image(systemName: "star.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+    var body: some View {
+        let height = suggestions.indices.reduce(CGFloat(16)) { total, index in
+            total + 41 + (heading(at: index) == nil ? 0 : 28)
+        }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
+                        if let heading = heading(at: index) {
+                            Text(heading)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                        }
+                        row(suggestion, selected: selectedIndex == index)
+                            .id(suggestion.id)
+                            .onContinuousHover { phase in
+                                if case .active = phase, selectedIndex != index { preview(index) }
+                            }
+                    }
+                }
+                .padding(8)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: selectedIndex) { _, index in
+                if let index, suggestions.indices.contains(index) {
+                    proxy.scrollTo(suggestions[index].id)
+                }
             }
         }
-        .font(.system(size: 13))
-        .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? AnyShapeStyle(.tint)
-                      : AnyShapeStyle(Color.primary.opacity(hoveredID == suggestion.id ? 0.07 : 0)))
+        .frame(height: min(height, availableHeight))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 21))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        .onHover { if !$0 { preview(nil) } }
+    }
+
+    private func row(_ suggestion: AddressSuggestion, selected: Bool) -> some View {
+        HStack(spacing: 10) {
+            if case .search = suggestion.kind {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 28, height: 28)
+                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                Text(suggestion.title)
+            } else {
+                SiteIcon(url: suggestion.url, size: 24)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(suggestion.displayTitle)
+                    Text(suggestion.url.host().map(Bookmark.trimmedHost) ?? suggestion.preview)
+                        .font(.caption)
+                        .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+                }
+            }
+            Spacer(minLength: 0)
+            if suggestion.isBookmarked { Image(systemName: "star.fill").font(.caption) }
         }
+        .lineLimit(1)
+        .font(.system(size: 13))
+        .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        .padding(.horizontal, 8)
+        .frame(height: 41)
+        .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
-        .onHover { hoveredID = $0 ? suggestion.id : (hoveredID == suggestion.id ? nil : hoveredID) }
-        // Chosen on mouse down, before the address bar loses focus and closes the list.
         .gesture(DragGesture(minimumDistance: 0).onChanged { _ in choose(suggestion) })
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

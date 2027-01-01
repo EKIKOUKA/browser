@@ -221,8 +221,64 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(browser.activeTabID, active)
     }
 
-    private func compactTabStripWindow(for browser: BrowserModel) throws -> (NSWindow, NSScrollView) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 50),
+    func testCompactTabStripCentersAndGrowsToAvailableWidth() async throws {
+        let browser = BrowserModel()
+        let (window, scroll) = try compactTabStripWindow(for: browser, width: 1200)
+        defer { window.orderOut(nil) }
+        let host = try XCTUnwrap(window.contentView)
+        try await waitUntil { abs(scroll.frame.width - 450) < 1 }
+        XCTAssertEqual(scroll.convert(scroll.bounds, to: host).midX, host.bounds.midX, accuracy: 1)
+
+        browser.addTab()
+        // The active tab is 450 points and the inactive tab is 330, with a 1-point gap.
+        try await waitUntil { abs(scroll.frame.width - 781) < 1 }
+        XCTAssertEqual(scroll.convert(scroll.bounds, to: host).midX, host.bounds.midX, accuracy: 1)
+
+        for _ in 0..<8 { browser.addTab() }
+        try await waitUntil { abs(scroll.frame.width - (host.bounds.width - 6)) < 1 }
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.width, scroll.frame.width)
+    }
+
+    func testCompactNavigationDragsInBothGaps() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let profiles = ProfileStore(session: SessionStore(file: nil), services: .inMemory)
+        let downloads = DownloadManager(directory: .temporaryDirectory)
+        let root = BrowserWindow(profiles: profiles, downloads: downloads, session: nil)
+            .defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 450),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        func hitsDragArea(at x: CGFloat) -> Bool {
+            let y = host.isFlipped ? host.bounds.minY + 26 : host.bounds.maxY - 26
+            let point = host.convert(NSPoint(x: x, y: y), to: host.superview)
+            let target = host.hitTest(point)
+            return target.map { String(describing: type(of: $0)) } == "DragView"
+        }
+
+        try await waitUntil { hitsDragArea(at: 260) && hitsDragArea(at: 940) }
+        XCTAssertFalse(hitsDragArea(at: 600), "The tab must remain interactive")
+
+        let request = ProfileWindowRequest(profileID: profiles.defaultProfileID,
+                                           urls: (1...10).map { page(titled: "Tab\($0)") })
+        let manyTabs = NSHostingView(rootView: BrowserWindow(profiles: profiles, downloads: downloads,
+                                                             session: nil, request: request)
+            .defaultAppStorage(defaults))
+        window.contentView = manyTabs
+
+        func trailingScrollEdge(in view: NSView) -> CGFloat {
+            if let scroll = view as? NSScrollView { return scroll.convert(scroll.bounds, to: manyTabs).maxX }
+            return view.subviews.map(trailingScrollEdge).max() ?? 0
+        }
+
+        try await waitUntil { trailingScrollEdge(in: manyTabs) > 1170 }
+    }
+
+    private func compactTabStripWindow(for browser: BrowserModel, width: CGFloat = 620) throws -> (NSWindow, NSScrollView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 50),
                               styleMask: [.titled], backing: .buffered, defer: false)
         let hosting = NSHostingView(rootView: TabStrip(browser: browser, layout: .compact,
                                                         isFullScreen: false, hoverCardTabID: .constant(nil)))
@@ -238,6 +294,79 @@ final class BrowserTabTests: XCTestCase {
         return (window, scroll)
     }
 
+    func testCommandSOpensSavePanel() async throws {
+        let profiles = ProfileStore(session: SessionStore(file: nil), services: .inMemory)
+        let request = ProfileWindowRequest(profileID: profiles.defaultProfileID, urls: [page(titled: "SaveTest")])
+        let root = BrowserWindow(profiles: profiles, downloads: DownloadManager(directory: .temporaryDirectory),
+                                 session: nil, request: request)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: root)
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            (window.attachedSheet as? NSSavePanel)?.cancel(nil)
+            window.orderOut(nil)
+        }
+        try await waitUntil { profiles.browser(for: window)?.activeTab?.pageTitle == "SaveTest" }
+        let web = try XCTUnwrap(profiles.browser(for: window)?.activeTab?.webView)
+        window.makeFirstResponder(web)
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
+        NSApp.sendEvent(event)
+        try await waitUntil { window.attachedSheet is NSSavePanel }
+        let panel = try XCTUnwrap(window.attachedSheet as? NSSavePanel)
+        XCTAssertTrue(panel.nameFieldStringValue.hasPrefix("SaveTest"))
+        let accessory = try XCTUnwrap(panel.accessoryView)
+        let stack = try XCTUnwrap(accessory.subviews.first as? NSStackView)
+        let row = try XCTUnwrap(stack.arrangedSubviews.first as? NSStackView)
+        let picker = try XCTUnwrap(row.arrangedSubviews.last as? NSPopUpButton)
+        let detail = try XCTUnwrap(stack.arrangedSubviews.last as? NSTextField)
+        for format in PageSaveFormat.allCases {
+            picker.selectItem(at: format.rawValue)
+            picker.sendAction(picker.action, to: picker.target)
+            accessory.layoutSubtreeIfNeeded()
+            XCTAssertEqual(panel.allowedContentTypes.first, format.type)
+            XCTAssertFalse(detail.stringValue.isEmpty)
+            XCTAssertEqual(row.convert(row.bounds, to: accessory).midX, accessory.bounds.midX, accuracy: 1)
+            XCTAssertGreaterThan(stack.frame.minY, 6)
+        }
+    }
+
+    func testSavePageFormats() async throws {
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))
+        let window = NSWindow(contentRect: web.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = web
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        let html = "<title>Saved</title><p>original</p>"
+        web.loadHTMLString(html, baseURL: URL(string: "https://example.test/"))
+        try await waitUntil { web.title == "Saved" && !web.isLoading }
+        _ = try await web.evaluateJavaScript("document.body.textContent = 'changed'")
+        let source = try await PageSaveFormat.source.data(from: web)
+        XCTAssertEqual(String(decoding: source, as: UTF8.self), html)
+        let archive = try await PageSaveFormat.archive.data(from: web)
+        let plist = try PropertyListSerialization.propertyList(from: archive, format: nil)
+        XCTAssertNotNil((plist as? [String: Any])?["WebMainResource"])
+        let png = try await PageSaveFormat.png.data(from: web)
+        XCTAssertNotNil(NSImage(data: png))
+    }
+
+    func testManualDisplayReport() throws {
+        let browser = BrowserModel()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        browser.recordFullscreenDisplayIssue(to: file)
+        browser.recordFullscreenDisplayIssue(to: file)
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines.allSatisfy { $0.contains("parentBounds=") })
+        for line in lines {
+            XCTAssertNotNil(line.range(of: #"^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} .+ [+-]\d\d:\d\d\] \[Inline\]"#,
+                                       options: .regularExpression))
+        }
+    }
+
     func testRepeatedVideoFullscreen() async throws {
         let browser = BrowserModel()
         let tab = try XCTUnwrap(browser.activeTab)
@@ -248,15 +377,22 @@ final class BrowserTabTests: XCTestCase {
         defer { window.orderOut(nil) }
         browser.open(page(titled: "Video"))
         try await waitUntil { tab.pageTitle == "Video" && !tab.isLoading }
+        tab.setZoom(1.1)
         let view = try XCTUnwrap(tab.webView)
         let container = try XCTUnwrap(view.superview)
+        let inlineAutoresizing = view.translatesAutoresizingMaskIntoConstraints
         _ = try await view.callAsyncJavaScript("""
+            await new Promise(resolve => requestAnimationFrame(resolve));
             const canvas = document.createElement('canvas');
             const context = canvas.getContext('2d');
             const video = document.createElement('video');
             video.muted = true;
             video.playsInline = true;
-            document.body.append(video);
+            const player = document.createElement('div');
+            player.style.cssText = 'width:80vw;height:45vw;background:black';
+            video.style.cssText = 'width:100%;height:100%;object-fit:contain';
+            player.append(video);
+            document.body.append(player);
             video.srcObject = canvas.captureStream(30);
             window.testVideo = video;
             const paint = () => {
@@ -276,21 +412,70 @@ final class BrowserTabTests: XCTestCase {
                 inspector.perform(NSSelectorFromString("attach"))
                 try await waitUntil { WebInspector.dockedView(for: view) != nil }
             }
-            _ = try await view.callAsyncJavaScript("await window.testVideo.requestFullscreen();", contentWorld: .page)
+            // Sites such as YouTube put the entire player into fullscreen.
+            _ = try await view.callAsyncJavaScript("""
+                const video = window.testVideo;
+                await (useContainer ? video.parentElement : video).requestFullscreen();
+                """, arguments: ["useContainer": !pass.isMultiple(of: 2)], contentWorld: .page)
             try await waitUntil { view.fullscreenState == .inFullscreen }
+            if pass == 1 {
+                let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: file) }
+                browser.recordFullscreenDisplayIssue(to: file)
+                try await waitUntil { (try? String(contentsOf: file, encoding: .utf8).contains(" video=")) == true }
+                let report = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertTrue(report.contains("] [Fullscreen] "))
+                XCTAssertTrue(report.contains("viewportRepairs="))
+                XCTAssertTrue(report.contains(#""fullscreen":"DIV""#))
+                XCTAssertTrue(report.contains(#""presented":true"#))
+                XCTAssertFalse(report.contains("data:text/html"))
+            }
             XCTAssertNotNil(view.window)
             XCTAssertFalse(view.window === window)
+            try await waitUntil { !view.bounds.isEmpty }
+            if pass == 1 || pass == 2 || pass == 4 {
+                // A late layout can restore a smaller inline size or zero the viewport.
+                try await Task.sleep(for: .milliseconds(350))
+                let clip = try XCTUnwrap(view.superview)
+                XCTAssertFalse(clip.bounds.isEmpty)
+                view.frame = pass == 1 ? CGRect(x: 0, y: 0, width: clip.bounds.width * 0.74,
+                                                 height: clip.bounds.height * 0.79) : .zero
+                try await waitUntil { pass == 4 ? !view.bounds.isEmpty : view.frame == clip.bounds }
+                XCTAssertEqual(view.frame.width, clip.bounds.width)
+                XCTAssertEqual(view.frame.maxY, clip.bounds.maxY)
+                if pass == 2 {
+                    // Simulate repeated fitting passes that prefer zero in the
+                    // absence of the inline adapter's width and height constraints.
+                    let fallback = [view.widthAnchor.constraint(equalToConstant: 0),
+                                    view.heightAnchor.constraint(equalToConstant: 0)]
+                    fallback.forEach { $0.priority = .fittingSizeCompression }
+                    let repairs = tab.fullscreenViewportRepairs
+                    NSLayoutConstraint.activate(fallback)
+                    defer { NSLayoutConstraint.deactivate(fallback) }
+                    for _ in 0..<14 {
+                        clip.needsLayout = true
+                        clip.layoutSubtreeIfNeeded()
+                        XCTAssertEqual(view.frame, clip.bounds)
+                        try await Task.sleep(for: .milliseconds(16))
+                    }
+                    XCTAssertEqual(tab.fullscreenViewportRepairs, repairs)
+                }
+            }
             let videoIsRendering = try await view.callAsyncJavaScript("""
                 const video = window.testVideo;
                 const presented = await Promise.race([
                     new Promise(resolve => video.requestVideoFrameCallback(() => resolve(true))),
                     new Promise(resolve => setTimeout(() => resolve(false), 2000))
                 ]);
-                return presented && document.fullscreenElement === video;
+                const rect = video.getBoundingClientRect();
+                return presented && document.fullscreenElement?.contains(video) && rect.width > 0 && rect.height > 0;
                 """, contentWorld: .page) as? Bool
             XCTAssertEqual(videoIsRendering, true, "Fullscreen cycle \(pass)")
+            // A frame callback alone can succeed while the dock and host resize in a loop.
+            XCTAssertLessThan(tab.fullscreenViewportRepairs, 5, "Fullscreen cycle \(pass)")
             XCTAssertTrue(browser.exitActivePageFullscreen())
             try await waitUntil { view.fullscreenState == .notInFullscreen && view.superview === container }
+            XCTAssertEqual(view.translatesAutoresizingMaskIntoConstraints, inlineAutoresizing)
             XCTAssertTrue(view.window === window, "Cycle \(pass): state \(view.fullscreenState.rawValue), view \(String(describing: view.superview)), original container window \(String(describing: container.window))")
             if pass >= 3 {
                 try await waitUntil {
@@ -1002,11 +1187,11 @@ final class BrowserTabTests: XCTestCase {
 }
 
 @MainActor
-func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
+func waitUntil(timeout: Duration = .seconds(10), file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         guard ContinuousClock.now < deadline else {
-            XCTFail("Timed out waiting for condition")
+            XCTFail("Timed out waiting for condition", file: file, line: line)
             return
         }
         try await Task.sleep(for: .milliseconds(20))

@@ -11,7 +11,11 @@ final class BrowserTab: Identifiable {
     private(set) var webView: WKWebView?
     /// Hosts the web view, and the Web Inspector when it's docked, so both move together between windows and tabs.
     let contentView = NSView()
-    var isNewTab = true
+    var fullscreenViewportRepairs: Int {
+        (contentView.subviews.first as? PageHostingView)?.viewportRepairs ?? 0
+    }
+    var isNewTab = true { didSet { if !isNewTab { isHistory = false } } }
+    var isHistory = false
     /// Pinned tabs stay first in the window, show only their icon, and open links to other sites in new tabs.
     var isPinned = false {
         didSet {
@@ -339,6 +343,7 @@ final class BrowserTab: Identifiable {
     }
 
     var title: String {
+        if isHistory { return String(localized: "History") }
         if !pageTitle.isEmpty { return pageTitle }
         return url?.host() ?? String(localized: "New Tab")
     }
@@ -573,7 +578,7 @@ final class BrowserTab: Identifiable {
               webView.bounds.width > 0, webView.bounds.height > 0 else { return }
         let configuration = WKSnapshotConfiguration()
         configuration.rect = webView.bounds
-        configuration.snapshotWidth = TabHoverCard.width as NSNumber
+        configuration.snapshotWidth = TabHoverCard.defaultWidth as NSNumber
         configuration.afterScreenUpdates = afterScreenUpdates
         webView.takeSnapshot(with: configuration) { [weak self, weak webView] image, _ in
             guard let self, let webView, self.webView === webView, let image else { return }
@@ -751,6 +756,7 @@ private final class PageHostingView: NSHostingView<HostedWebPage> {
 
     private var fullscreenObservation: NSKeyValueObservation?
     private var inlineConstraints: [NSLayoutConstraint] = []
+    private weak var inlineInspector: NSView?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -762,7 +768,14 @@ private final class PageHostingView: NSHostingView<HostedWebPage> {
     }
 
     @objc private func windowBecameKey() {
-        reattachAfterFullscreen()
+        scheduleReattachment()
+    }
+
+    private func scheduleReattachment() {
+        // Let WebKit finish detaching from its temporary window first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
+            self?.reattachAfterFullscreen()
+        }
     }
 
     func observeFullscreen(of web: WKWebView) {
@@ -772,36 +785,101 @@ private final class PageHostingView: NSHostingView<HostedWebPage> {
                 
                 switch web.fullscreenState {
                     case .enteringFullscreen:
+                        self.viewportRepairs = 0
                         if let adapter = self.adapter, web.superview === adapter {
-                            self.inlineConstraints = adapter.constraints.filter { $0.firstItem === web || $0.secondItem === web }
+                            let constraints = adapter.constraints.filter { $0.firstItem === web || $0.secondItem === web }
+                            if !constraints.isEmpty { self.inlineConstraints = constraints }
+                        } else {
+                            self.prepareFullscreenLayout(web)
                         }
                     case .inFullscreen:
-                        DispatchQueue.main.async { [weak self] in self?.restoreFullscreenViewport() }
+                        self.scheduleViewportRepair()
                     case .notInFullscreen:
-                        // Give WebKit time to finish its own transition before recovering an orphaned view.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
-                            self?.reattachAfterFullscreen()
-                        }
+                        self.endFullscreenLayout()
+                        self.scheduleReattachment()
                     default:
-                        break
+                        self.endFullscreenLayout()
                 }
             }
         }
     }
 
+    private weak var pendingClip: NSView?
+    private var usingFullscreenAutoresizing = false
+
+    private func prepareFullscreenLayout(_ web: WKWebView) {
+        guard let fullscreenWindow = web.window, fullscreenWindow !== window,
+              let clip = web.superview, !clip.isDescendant(of: self) else { return }
+        // WebKit moves the page out of SwiftUI's constrained adapter into a
+        // frame-based clip. Preserve its frame before the animation lays it out,
+        // or Auto Layout can keep collapsing the page to zero on every pass.
+        if !web.translatesAutoresizingMaskIntoConstraints {
+            web.translatesAutoresizingMaskIntoConstraints = true
+            usingFullscreenAutoresizing = true
+        }
+        guard pendingClip !== clip else { return }
+        if let pendingClip {
+            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: pendingClip)
+        }
+        pendingClip = clip
+        clip.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(pageResized),
+                                               name: NSView.frameDidChangeNotification, object: clip)
+    }
+
+    private func endFullscreenLayout() {
+        if usingFullscreenAutoresizing {
+            web?.translatesAutoresizingMaskIntoConstraints = false
+            usingFullscreenAutoresizing = false
+        }
+        guard let pendingClip else { return }
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: pendingClip)
+        self.pendingClip = nil
+    }
+
+    private var viewportRepairPending = false
+    private(set) var viewportRepairs = 0
+
+    private func scheduleViewportRepair() {
+        guard !viewportRepairPending else { return }
+        viewportRepairPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.restoreFullscreenViewport()
+            self.viewportRepairPending = false
+        }
+    }
+
     private func restoreFullscreenViewport() {
-        guard let web, web.fullscreenState == .inFullscreen,
-              let fullscreenWindow = web.window, fullscreenWindow !== window,
-              let clip = web.superview, web.bounds.isEmpty, !clip.bounds.isEmpty else { return }
+        guard let web, web.fullscreenState == .inFullscreen else { return }
+        // The transfer can also finish after the entering notification.
+        prepareFullscreenLayout(web)
+        guard let clip = pendingClip, web.superview === clip,
+              !clip.bounds.isEmpty, web.frame != clip.bounds else { return }
+        // The dock can stay in the original adapter while WebKit continues to
+        // reserve its space. Expanding the page on every resize fights WebKit.
+        if !web.bounds.isEmpty {
+            if let adapter, inlineInspector?.superview === adapter { return }
+            if WebInspector.dockedView(for: web) != nil { return }
+        }
+        viewportRepairs += 1
         web.frame = clip.bounds
     }
 
     private func reattachAfterFullscreen() {
         guard let web, let adapter, adapter.isDescendant(of: self), adapter.window != nil,
-              web.fullscreenState == .notInFullscreen, web.superview == nil,
-              !inlineConstraints.isEmpty else { return }
+              web.fullscreenState == .notInFullscreen, web.superview == nil else { return }
         web.frame = adapter.bounds
         adapter.addSubview(web, positioned: .below, relativeTo: nil)
+        if inlineConstraints.isEmpty {
+            web.translatesAutoresizingMaskIntoConstraints = false
+            inlineConstraints = [
+                web.leadingAnchor.constraint(equalTo: adapter.leadingAnchor),
+                web.topAnchor.constraint(equalTo: adapter.topAnchor),
+                web.widthAnchor.constraint(equalTo: adapter.widthAnchor),
+                web.heightAnchor.constraint(equalTo: adapter.heightAnchor)
+            ]
+        }
         NSLayoutConstraint.activate(inlineConstraints)
         pageResized()
     }
@@ -811,10 +889,15 @@ private final class PageHostingView: NSHostingView<HostedWebPage> {
     private var inspectorInsets: [NSLayoutConstraint: (original: CGFloat, applied: CGFloat)] = [:]
 
     @objc func pageResized() {
+        if let web, web.fullscreenState == .inFullscreen {
+            scheduleViewportRepair()
+            return
+        }
         guard let web, let parent = web.superview, parent.isDescendant(of: self),
               parent is NSTextFinderBarContainer else { return }
         adapter = parent
         let dock = WebInspector.dockedView(for: web)
+        inlineInspector = dock
         guard dock != nil || !inspectorInsets.isEmpty else { return }
 
         // WebKit's autoresizing mask identifies the dock side even while the

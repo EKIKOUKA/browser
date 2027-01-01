@@ -40,8 +40,6 @@ enum TabLayout: String, CaseIterable, Identifiable {
     case vertical
 
     static let storageKey = "tabLayout"
-    /// Whether the tab strip or sidebar is hidden, leaving the navigation bar as the window's top row.
-    static let hiddenStorageKey = "tabsHidden"
 
     var id: Self { self }
 
@@ -52,10 +50,6 @@ enum TabLayout: String, CaseIterable, Identifiable {
             case .vertical: String(localized: "Vertical")
         }
     }
-
-    var menuTitle: String { "Use \(title) Tabs" }
-
-    var toggled: TabLayout { self == .vertical ? .horizontal : .vertical }
 }
 
 /// A missing browser model can also mean the window is still attaching. Only

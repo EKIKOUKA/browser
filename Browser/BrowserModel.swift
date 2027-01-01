@@ -1,3 +1,4 @@
+import OSLog
 import AppKit
 import Foundation
 import Observation
@@ -64,7 +65,6 @@ final class BrowserModel {
         }
     }
     var addressFocusRequest = 0
-    var isShowingHistory = false
     var isShowingClearData = false
     var isShowingImport = false
     /// Shows the bookmark editor under the address bar's star, for ⌘D.
@@ -78,6 +78,7 @@ final class BrowserModel {
         /// The tab's back-forward history, restored when it reopens.
         let interactionState: Any?
         let isPinned: Bool
+        let isHistory: Bool
     }
 
     init(downloads: DownloadManager = DownloadManager(), sitePermissions: SitePermissions = SitePermissions(),
@@ -181,12 +182,25 @@ final class BrowserModel {
         requestAddressFocus()
     }
 
+    func showHistory() {
+        guard history != nil else { return }
+        if let existing = tabs.first(where: { $0.isHistory }) {
+            activeTabID = existing.id
+            return
+        }
+        let tab = makeTab()
+        tab.isHistory = true
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
     func duplicateTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let original = tabs[index]
         // The copy starts suspended, so selecting it restores the original's history and scroll position.
         let tab = original.url == nil ? makeTab()
             : adopt(BrowserTab(url: original.url, title: original.pageTitle, interactionState: original.interactionState))
+        tab.isHistory = original.isHistory
         tab.isPinned = original.isPinned
         tabs.insert(tab, at: index + 1)
         activeTabID = tab.id
@@ -293,7 +307,7 @@ final class BrowserModel {
             guard ids.contains(tab.id) else { return nil }
             let isBlank = tab.isNewTab || tab.url == nil
             let closed = ClosedTab(index: index, url: isBlank ? nil : tab.url, title: tab.pageTitle,
-                                   interactionState: isBlank ? nil : tab.interactionState, isPinned: tab.isPinned)
+                                   interactionState: isBlank ? nil : tab.interactionState, isPinned: tab.isPinned, isHistory: tab.isHistory)
             tab.releasePage()
             return closed
         }
@@ -309,6 +323,7 @@ final class BrowserModel {
         for closed in group {
             let tab = closed.url == nil ? makeTab()
                 : adopt(BrowserTab(url: closed.url, title: closed.title, interactionState: closed.interactionState))
+            tab.isHistory = closed.isHistory
             tab.isPinned = closed.isPinned
             let pinnedCount = restored.prefix(while: \.isPinned).count
             let index = closed.isPinned ? min(closed.index, pinnedCount)
@@ -319,7 +334,7 @@ final class BrowserModel {
         tabs = restored
         if group.count == 1 || activeTabID == nil {
             activeTabID = lastReopened?.id
-            if lastReopened?.isNewTab == true { requestAddressFocus() }
+            if lastReopened?.isNewTab == true, lastReopened?.isHistory == false { requestAddressFocus() }
         }
     }
 
@@ -414,7 +429,7 @@ final class BrowserModel {
 
     /// Whether the window only has a new tab, so a restored session can take its place.
     var isBlank: Bool {
-        tabs.count == 1 && tabs[0].isNewTab
+        tabs.count == 1 && tabs[0].isNewTab && !tabs[0].isHistory
     }
 
     #if LOCAL_DESKTOP_RESTORE
@@ -443,7 +458,7 @@ final class BrowserModel {
         WindowSession(tabs: tabs.map { tab in
             let isBlank = tab.isNewTab || tab.url == nil
             return TabSession(url: isBlank ? nil : tab.url, title: tab.pageTitle,
-                              interactionState: isBlank ? nil : tab.interactionState as? Data, isPinned: tab.isPinned)
+                              interactionState: isBlank ? nil : tab.interactionState as? Data, isPinned: tab.isPinned, isHistory: tab.isHistory ? true : nil)
         }, selectedIndex: tabs.firstIndex { $0.id == activeTabID } ?? 0, profileID: profileID,
         frame: window.flatMap { $0.styleMask.contains(.fullScreen) ? nil : $0.frame } ?? pendingWindowFrame,
         desktopUUID: desktopUUID)
@@ -483,6 +498,7 @@ final class BrowserModel {
         let restored = session.tabs.map { saved in
             let tab = saved.url == nil ? makeTab()
                 : adopt(BrowserTab(url: saved.url, title: saved.title, interactionState: saved.interactionState))
+            tab.isHistory = saved.isHistory == true && saved.url == nil && history != nil
             tab.isPinned = saved.isPinned
             return tab
         }
@@ -536,6 +552,110 @@ final class BrowserModel {
         // WebKit prints blank pages unless the operation's view has a size.
         operation.view?.frame = webView.bounds
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    // MARK: Manual fullscreen diagnostics
+
+    func recordFullscreenDisplayIssue(to file: URL = URL.libraryDirectory.appending(path: "Logs/Browser/fullscreen.log")) {
+        guard let tab = activeTab, let webView = tab.webView else { return }
+        let report = UUID().uuidString
+        let parent = webView.superview
+        let layer = webView.layer
+        let nativeState = [
+            "state=\(webView.fullscreenState.rawValue)",
+            "frame=\(NSStringFromRect(webView.frame))",
+            "bounds=\(NSStringFromRect(webView.bounds))",
+            "parent=\(parent.map { String(describing: type(of: $0)) } ?? "nil")",
+            "parentBounds=\(parent.map { NSStringFromRect($0.bounds) } ?? "nil")",
+            "window=\(webView.window?.windowNumber ?? -1)",
+            "browserWindow=\(window?.windowNumber ?? -1)",
+            "visible=\(webView.window?.isVisible ?? false)",
+            "unoccluded=\(webView.window?.occlusionState.contains(.visible) ?? false)",
+            "visibleRect=\(NSStringFromRect(webView.visibleRect))",
+            "viewportRepairs=\(tab.fullscreenViewportRepairs)",
+            "hidden=\(webView.isHiddenOrHasHiddenAncestor)",
+            "hasLayer=\(layer != nil)",
+            "layerHidden=\(layer?.isHidden ?? false)",
+            "layerOpacity=\(layer?.opacity ?? 0)",
+            "loading=\(webView.isLoading)",
+        ].joined(separator: " ")
+        let phase = switch webView.fullscreenState {
+        case .notInFullscreen: "Inline"
+        case .enteringFullscreen: "Entering Fullscreen"
+        case .inFullscreen: "Fullscreen"
+        case .exitingFullscreen: "Exiting Fullscreen"
+        @unknown default: "Unknown"
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS zzz xxx"
+        let timestamp = formatter.string(from: .now)
+        let prefix = "[\(timestamp)] [\(phase)] \(Bundle.main.bundleURL.lastPathComponent) pid=\(getpid()) \(report)"
+        // Keep the native snapshot even if the web process stops responding.
+        Self.appendDisplayReport("\(prefix) \(nativeState)\n", to: file)
+        guard webView.fullscreenState == .inFullscreen else { return }
+        Task { [weak webView] in
+            guard let webView, webView.fullscreenState == .inFullscreen else { return }
+            let sample = try? await webView.callAsyncJavaScript(Self.videoSample, contentWorld: .defaultClient) as? String
+            Self.appendDisplayReport("\(prefix) video=\(sample ?? "unavailable")\n", to: file)
+        }
+    }
+
+    // Sample only on request. Keep page text, addresses and media URLs out of the log.
+    private static let videoSample = """
+        const root = document.fullscreenElement;
+        const videos = root instanceof HTMLVideoElement ? [root] : [...(root ?? document).querySelectorAll('video')];
+        const video = videos.find(v => !v.paused && !v.ended) ?? videos[0];
+        const result = {fullscreen: root?.tagName, visibility: document.visibilityState,
+                        viewport: [innerWidth, innerHeight], videos: videos.length};
+        if (!video) return JSON.stringify(result);
+        const start = performance.now();
+        const time = video.currentTime;
+        const quality = video.getVideoPlaybackQuality();
+        let resizes = 0, presented = false, intersection = null, intersectionChanges = 0;
+        const observer = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                if (intersection !== null) ++intersectionChanges;
+                intersection = entry.intersectionRatio;
+            }
+        }, {threshold: [0, 0.5, 1]});
+        observer.observe(video);
+        const onResize = () => ++resizes;
+        const callback = video.requestVideoFrameCallback(() => { presented = true; });
+        window.addEventListener('resize', onResize);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        observer.disconnect();
+        window.removeEventListener('resize', onResize);
+        video.cancelVideoFrameCallback(callback);
+        const end = video.getVideoPlaybackQuality();
+        const {x, y, width, height} = video.getBoundingClientRect();
+        const style = getComputedStyle(video);
+        return JSON.stringify({...result, elapsedMs: Math.round(performance.now() - start),
+            advancedMs: Math.round((video.currentTime - time) * 1000), paused: video.paused,
+            readyState: video.readyState, error: video.error?.code, presented,
+            frames: end.totalVideoFrames - quality.totalVideoFrames,
+            dropped: end.droppedVideoFrames - quality.droppedVideoFrames, resizes, intersection, intersectionChanges,
+            sourceSize: [video.videoWidth, video.videoHeight], rect: [x, y, width, height],
+            display: style.display, opacity: style.opacity, visibilityCSS: style.visibility,
+            stillFullscreen: !!root && document.fullscreenElement === root});
+        """
+
+    private static func appendDisplayReport(_ line: String, to file: URL) {
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            Logger(subsystem: "dev.athas.browser", category: "fullscreen-display")
+                .error("Failed to create diagnostic directory: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        let fd = Darwin.open(file.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        defer { if fd >= 0 { Darwin.close(fd) } }
+        let data = Data(line.utf8)
+        if fd < 0 || data.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) != data.count {
+            Logger(subsystem: "dev.athas.browser", category: "fullscreen-display")
+                .error("Failed to append diagnostic: \(line, privacy: .public)")
+        }
     }
 
     func showWebInspector() {

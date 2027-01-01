@@ -24,7 +24,7 @@ final class BrowserAddressTests: XCTestCase {
             .google: "https://www.google.com/search?q=swift%20%26%20webkit",
             .duckDuckGo: "https://duckduckgo.com/?q=swift%20%26%20webkit",
             .bing: "https://www.bing.com/search?q=swift%20%26%20webkit",
-            .kagi: "https://kagi.com/search?q=swift%20%26%20webkit",
+            .yahooJapan: "https://search.yahoo.co.jp/search?p=swift%20%26%20webkit",
             .ecosia: "https://www.ecosia.org/search?q=swift%20%26%20webkit",
         ]
         for engine in SearchEngine.allCases {
@@ -38,7 +38,7 @@ final class BrowserAddressTests: XCTestCase {
     }
 
     func testAddressesIgnoreTheSearchEngine() {
-        XCTAssertEqual(BrowserAddress.url(for: "swift.org", searchEngine: .kagi)?.absoluteString, "https://swift.org")
+        XCTAssertEqual(BrowserAddress.url(for: "swift.org", searchEngine: .yahooJapan)?.absoluteString, "https://swift.org")
     }
 
     func testEmptyInputDoesNothing() {

@@ -9,9 +9,10 @@ struct TabSession: Codable, Equatable, Sendable {
     /// The archived back-forward history and scroll position. WebKit's interaction state is an `NSData`.
     var interactionState: Data?
     var isPinned = false
+    var isHistory: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case url, title, interactionState, isPinned
+        case url, title, interactionState, isPinned, isHistory
     }
 }
 
@@ -22,6 +23,7 @@ extension TabSession {
         url = try container.decodeIfPresent(URL.self, forKey: .url)
         title = try container.decode(String.self, forKey: .title)
         interactionState = try container.decodeIfPresent(Data.self, forKey: .interactionState)
+        isHistory = try container.decodeIfPresent(Bool.self, forKey: .isHistory)
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 }

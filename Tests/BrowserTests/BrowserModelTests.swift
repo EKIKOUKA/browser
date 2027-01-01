@@ -4,6 +4,24 @@ import XCTest
 
 @MainActor
 final class BrowserModelTests: XCTestCase {
+    func testHistoryTabReuseUndoAndSessionRestore() throws {
+        let browser = BrowserModel(history: HistoryStore(file: nil))
+        browser.showHistory()
+        let id = try XCTUnwrap(browser.activeTab?.id)
+        browser.selectTab(at: 0)
+        browser.showHistory()
+        XCTAssertEqual(browser.tabs.count, 2)
+        XCTAssertEqual(browser.activeTab?.id, id)
+        browser.closeActiveTab()
+        browser.reopenClosedTab()
+        XCTAssertTrue(browser.activeTab?.isHistory == true)
+        let data = try PropertyListEncoder().encode(browser.windowSession())
+        browser.restoreSession(try PropertyListDecoder().decode(WindowSession.self, from: data))
+        XCTAssertTrue(browser.activeTab?.isHistory == true)
+        browser.open(URL(string: "about:blank")!)
+        XCTAssertFalse(browser.activeTab?.isHistory == true)
+    }
+
     func testNewTabsStartWithoutLoadingAWebsite() {
         let browser = BrowserModel()
 

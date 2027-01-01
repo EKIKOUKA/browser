@@ -173,9 +173,7 @@ final class BookmarkStoreTests: XCTestCase {
         XCTAssertFalse(BookmarksBarVisibility.never.isVisible(onNewTab: true))
     }
 
-    func testTabLayoutTogglesAndSizesTheWindowControlsRow() {
-        XCTAssertEqual(TabLayout.horizontal.toggled, .vertical)
-        XCTAssertEqual(TabLayout.vertical.toggled, .horizontal)
+    func testTabLayoutSizesTheWindowControlsRow() {
         XCTAssertEqual(BrowserChrome.titlebarHeight(for: .horizontal), BrowserChrome.tabRowHeight)
         XCTAssertEqual(BrowserChrome.titlebarHeight(for: .vertical), BrowserChrome.navigationBarHeight)
     }

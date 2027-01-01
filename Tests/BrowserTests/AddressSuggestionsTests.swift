@@ -73,4 +73,32 @@ final class AddressSuggestionsTests: XCTestCase {
         XCTAssertNil(AddressSuggestions.inlineCompletion(of: "git hub", with: athas))
         XCTAssertNil(AddressSuggestions.inlineCompletion(of: "git", with: nil))
     }
+
+    @MainActor
+    func testGroupedResultsKeepTabIdentityAndSearchTerms() throws {
+        let browser = BrowserModel()
+        let tab = TabSession(url: URL(string: "https://example.org/MixedCase"), title: "Example")
+        browser.restoreSession(WindowSession(tabs: [tab, TabSession(title: "")], selectedIndex: 1))
+        let pages = [
+            page("https://example.org/MixedCase", visits: 20),
+            page("https://example.com", visits: 10),
+            page("https://example.net", visits: 2),
+        ]
+        let results = AddressSuggestions.results("exam", pages: pages, bookmarks: [], browser: browser, engine: .ecosia)
+        XCTAssertEqual(results.map(\.kind), [.best, .tab(browser.tabs[0].id), .search(.ecosia), .page])
+        XCTAssertEqual(results[0].url.host(), "example.com")
+        XCTAssertEqual(results[1].preview, "example.org/MixedCase")
+        XCTAssertEqual(results[2].preview, "exam")
+        XCTAssertEqual(results[2].url, SearchEngine.ecosia.searchURL(for: "exam"))
+    }
+
+    func testSuggestionQueriesSkipAddressesAndEncodePlusSigns() throws {
+        for engine in SearchEngine.allCases {
+            for input in ["", "a", "localhost", "example.org", "https://example.org/path", "user@example.org"] {
+                XCTAssertNil(engine.suggestionURL(for: input))
+            }
+            let url = try XCTUnwrap(engine.suggestionURL(for: "c++"))
+            XCTAssertTrue(url.absoluteString.contains("c%2B%2B"))
+        }
+    }
 }

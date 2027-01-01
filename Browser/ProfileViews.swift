@@ -33,6 +33,7 @@ struct ProfileBadge: View {
 struct ProfileMenu: View {
     let profiles: ProfileStore
     let current: BrowserProfile
+    var showsHelp = true
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @AppStorage(SettingsTab.storageKey) private var settingsTab = SettingsTab.general
@@ -66,7 +67,7 @@ struct ProfileMenu: View {
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .fixedSize()
-        .help("\(current.displayName) Profile")
+        .help(showsHelp ? Text("\(current.displayName) Profile") : Text(""))
         .accessibilityLabel("Profile: \(current.displayName)")
     }
 }
