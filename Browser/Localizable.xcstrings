@@ -7,24 +7,34 @@
     "“%@” took too long to respond." : {
 
     },
-    "%@ has more than one profile. Which one do you want to import from?" : {
-
-    },
-    "%@ of %@" : {
+    "%@ — %@ remaining" : {
       "localizations" : {
-        "en" : {
+        "ja" : {
           "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ of %2$@"
+            "state" : "translated",
+            "value" : "%1$@ — 残り%2$@"
           }
         }
       }
+    },
+    "%@ has more than one profile. Which one do you want to import from?" : {
+
     },
     "%@ Profile" : {
 
     },
     "%@ Suggestions" : {
 
+    },
+    "%@/s" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@/秒"
+          }
+        }
+      }
     },
     "%lld bookmarks" : {
 
@@ -1195,6 +1205,19 @@
         }
       }
     },
+    "Save Page As…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ページを別名で保存…"
+          }
+        }
+      }
+    },
+    "Save Password" : {
+
+    },
     "Save the visible area as a PNG image." : {
       "localizations" : {
         "ja" : {
@@ -1214,19 +1237,6 @@
           }
         }
       }
-    },
-    "Save Page As…" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ページを別名で保存…"
-          }
-        }
-      }
-    },
-    "Save Password" : {
-
     },
     "Save your password for “%@”?" : {
 
