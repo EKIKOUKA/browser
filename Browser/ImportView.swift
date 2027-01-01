@@ -113,7 +113,7 @@ final class BrowserImportModel {
         let source = source
         let importsBookmarks = importsBookmarks
         let importsHistory = importsHistory
-        let since = Date.now.addingTimeInterval(-HistoryStore.maxAge)
+        let since = HistoryRetention.current.cutoff(at: .now)
         let steps = Double([importsBookmarks || importsHistory, importsBookmarks, importsHistory, importsPasswords]
             .filter { $0 }.count)
         var done = 0.0
@@ -282,7 +282,7 @@ struct BrowserImportView: View {
                 Toggle("Bookmarks", isOn: $model.importsBookmarks)
                 Toggle(isOn: $model.importsHistory) {
                     Text("History")
-                    Text("The last 90 days, like Browser keeps.")
+                    Text("Uses your history retention setting.")
                 }
                 Toggle(isOn: $model.importsPasswords) {
                     Text("Passwords")
@@ -403,9 +403,9 @@ struct BrowserImportView: View {
                             isShort: summary.bookmarksAdded == summary.bookmarksFound)
             }
             if model.importsHistory {
-                summaryLine("clock", summary.visitsFound == 0 ? String(localized: "No history from the last 90 days was found.")
-                            : String(localized: "Added \(summary.visitsAdded) of \(summary.visitsFound) visits from the last 90 days; the rest were already in history."),
-                            short: String(localized: "Added \(summary.visitsAdded) visits from the last 90 days."),
+                summaryLine("clock", summary.visitsFound == 0 ? String(localized: "No history was found.")
+                            : String(localized: "Added \(summary.visitsAdded) of \(summary.visitsFound) visits; the rest were already in history."),
+                            short: String(localized: "Added \(summary.visitsAdded) visits."),
                             isShort: summary.visitsAdded == summary.visitsFound)
             }
             if let passwords = summary.passwords {

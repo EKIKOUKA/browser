@@ -114,18 +114,66 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(history.visits.map(\.date), [date(13, 23)])
     }
 
-    func testPruneDropsExpiredVisitsAndTheOldestBeyondTheLimit() {
+    func testMigrationKeepsMoreThanFiftyThousandRecentVisits() async throws {
         let now = Date.now
-        var visits = [HistoryVisit(url: swift, title: "", date: now - HistoryStore.maxAge - 60)]
-        visits += (0..<HistoryStore.maxVisits + 2).map {
+        var visits = [HistoryVisit(url: swift, title: "", date: HistoryRetention.year.cutoff(at: now) - 60)]
+        visits += (0..<50_002).map {
             HistoryVisit(url: apple, title: "", date: now - 60 + Double($0) / 1000)
         }
 
-        HistoryStore.prune(&visits, now: now)
+        let file = makeFile()
+        file.writeNow(try PropertyListEncoder.binary.encode(visits))
+        let history = HistoryStore(file: file, retention: .year)
+        await history.waitUntilLoaded()
+        XCTAssertFalse(history.storageError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))
+        visits = history.visits
 
-        XCTAssertEqual(visits.count, HistoryStore.maxVisits)
+        XCTAssertEqual(visits.count, 50_002)
         XCTAssertTrue(visits.allSatisfy { $0.url == apple })
-        XCTAssertEqual(visits.first?.date, now - 60 + 2.0 / 1000)
+        XCTAssertEqual(visits.first?.date, now - 60)
+    }
+
+    func testRetentionAndDeletionPersist() async {
+        let file = makeFile()
+        let history = HistoryStore(file: file)
+        await history.waitUntilLoaded()
+        history.recordVisit(to: swift, title: "Earlier", at: .now - 10 * 86400)
+        history.recordVisit(to: apple, title: "Today")
+        history.applyRetention(.week)
+        history.saveNow()
+        let reloaded = HistoryStore(file: file)
+        await reloaded.waitUntilLoaded()
+        XCTAssertEqual(reloaded.visits.map(\.url), [apple])
+        reloaded.removeVisits(to: apple, onDayOf: .now)
+        reloaded.saveNow()
+        let empty = HistoryStore(file: file)
+        await empty.waitUntilLoaded()
+        XCTAssertFalse(empty.storageError)
+        XCTAssertTrue(empty.visits.isEmpty)
+    }
+
+    func testDeletingMultipleRowsKeepsVisitsFromOtherDays() async {
+        let file = makeFile()
+        let history = HistoryStore(file: file)
+        await history.waitUntilLoaded()
+        let today = calendar.startOfDay(for: .now)
+        let yesterday = today - 86400
+        history.recordVisit(to: swift, title: "Yesterday", at: yesterday)
+        history.recordVisit(to: swift, title: "Earlier", at: yesterday + 1)
+        history.recordVisit(to: swift, title: "Keep", at: today)
+        history.recordVisit(to: apple, title: "Delete", at: today + 1)
+
+        history.removeEntries([
+            HistoryEntry(url: swift, title: "Earlier", date: yesterday + 1),
+            HistoryEntry(url: apple, title: "Delete", date: today + 1)
+        ], calendar: calendar)
+        XCTAssertEqual(history.visits.map(\.title), ["Keep"])
+        history.saveNow()
+
+        let reloaded = HistoryStore(file: file)
+        await reloaded.waitUntilLoaded()
+        XCTAssertEqual(reloaded.visits.map(\.title), ["Keep"])
     }
 
     func testHistoryPersistsAcrossStores() async {

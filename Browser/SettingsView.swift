@@ -98,6 +98,7 @@ private struct GeneralSettings: View {
     @State private var isShowingImport = false
     @AppStorage(SearchEngine.storageKey) private var searchEngine = SearchEngine.google
     @AppStorage(NewTabPage.storageKey) private var newTabPage = NewTabPage.startPage
+    @AppStorage(HistoryRetention.key) private var retention = HistoryRetention.year
     @AppStorage(SessionPreferences.restoresWindowsKey) private var restoresWindows = true
     @AppStorage(PlaybackPreferences.blocksVideoAutoplayKey) private var blocksVideoAutoplay = false
     @AppStorage(TabSuspender.idleMinutesKey) private var tabSuspensionMinutes = TabSuspender.defaultIdleMinutes
@@ -125,16 +126,28 @@ private struct GeneralSettings: View {
                         Text(engine.title).tag(engine)
                     }
                 }
+
                 Picker("New tabs open with", selection: $newTabPage) {
                     ForEach(NewTabPage.allCases) { page in
                         Text(page.title).tag(page)
                     }
                 }
+
                 Picker("Suspend inactive tabs after", selection: $tabSuspensionMinutes) {
                     ForEach(TabSuspender.idleMinuteOptions, id: \.self) { minutes in
                         Text(minutes == 1 ? "1 minute" : "\(minutes) minutes").tag(minutes)
                     }
                 }
+
+                Picker("Keep browsing history", selection: $retention) {
+                    ForEach(HistoryRetention.allCases, id: \.self) { period in
+                        Text(period.title).tag(period)
+                    }
+                }
+                .onChange(of: retention) {
+                    profiles.applyHistoryRetention(retention)
+                }
+
                 Toggle(isOn: $restoresWindows) {
                     Text("Reopen windows from last session on launch")
                     Text("When off, History ▸ Reopen All Windows from Last Session opens them.")
@@ -150,7 +163,9 @@ private struct GeneralSettings: View {
 
             Section {
                 LabeledContent {
-                    Button("Import…") { isShowingImport = true }
+                    Button("Import…") {
+                        isShowingImport = true
+                    }
                 } label: {
                     Text("Import from another browser")
                     Text("Bookmarks, history, and passwords from Safari, Chrome, Arc, Brave, Edge, or Firefox.")
@@ -164,8 +179,10 @@ private struct GeneralSettings: View {
             if updater.isAvailable {
                 Section("Updates") {
                     Toggle("Check for updates automatically", isOn: $updater.checksAutomatically)
+
                     Toggle("Download and install updates automatically", isOn: $updater.downloadsAutomatically)
                         .disabled(!updater.checksAutomatically)
+
                     LabeledContent("Software update") {
                         Button("Check Now") { updater.checkForUpdates() }
                             .disabled(!updater.canCheckForUpdates)
@@ -234,7 +251,10 @@ private struct PasswordSettings: View {
                         HStack {
                             Text(site)
                             Spacer()
-                            Button { passwords.allowSaving(on: site) } label: {
+
+                            Button {
+                                passwords.allowSaving(on: site)
+                            } label: {
                                 Image(systemName: "minus.circle")
                             }
                             .buttonStyle(.borderless)
@@ -271,6 +291,7 @@ private struct PasswordSettings: View {
             Text(query.isEmpty ? "No passwords are saved." : "No passwords match “\(query)”.")
                 .foregroundStyle(.secondary)
         }
+
         ForEach(accounts) { account in
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -280,21 +301,29 @@ private struct PasswordSettings: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+
                 Text(revealed[account.id] ?? "••••••••")
                     .font(.callout.monospaced())
                     .textSelection(.enabled)
                     .lineLimit(1)
+
                 Button {
                     revealed[account.id] = revealed[account.id] == nil ? passwords.password(for: account) : nil
                 } label: {
                     Image(systemName: revealed[account.id] == nil ? "eye" : "eye.slash")
                 }
                 .help(revealed[account.id] == nil ? "Show Password" : "Hide Password")
-                Button { copy(account) } label: {
+
+                Button {
+                    copy(account)
+                } label: {
                     Image(systemName: "doc.on.doc")
                 }
                 .help("Copy Password")
-                Button { removing = account } label: {
+
+                Button {
+                    removing = account
+                } label: {
                     Image(systemName: "minus.circle")
                 }
                 .help("Remove Password")
@@ -317,16 +346,16 @@ private struct PasswordSettings: View {
             }
         } else {
             switch passkeys.authorizationState {
-            case .authorized:
-                Text("Websites can ask you to sign in with your passkeys and security keys.")
-                    .foregroundStyle(.secondary)
-            case .notDetermined:
-                LabeledContent("Use your passkeys on websites") {
-                    Button("Allow…") { passkeys.requestAuthorizationIfNeeded() }
-                }
-            default:
-                Text("Browser isn’t allowed to use your passkeys. You can allow it in System Settings.")
-                    .foregroundStyle(.secondary)
+                case .authorized:
+                    Text("Websites can ask you to sign in with your passkeys and security keys.")
+                        .foregroundStyle(.secondary)
+                case .notDetermined:
+                    LabeledContent("Use your passkeys on websites") {
+                        Button("Allow…") { passkeys.requestAuthorizationIfNeeded() }
+                    }
+                default:
+                    Text("Browser isn’t allowed to use your passkeys. You can allow it in System Settings.")
+                        .foregroundStyle(.secondary)
             }
         }
     }
@@ -366,6 +395,7 @@ private struct AppearanceSettings: View {
                     Text(layout.title).tag(layout)
                 }
             }
+
             Picker("Bookmarks bar", selection: $bookmarksBarVisibility) {
                 ForEach(BookmarksBarVisibility.allCases) { visibility in
                     Text(visibility.title).tag(visibility)
@@ -400,6 +430,7 @@ private struct PrivacySettings: View {
                     Text("Stops known tracking and advertising services from loading on other sites, in every "
                          + "profile. You can turn it off for a site from the shield in the address bar.")
                 }
+
                 LabeledContent("History and website data") {
                     Button("Clear…") { isShowingClearData = true }
                 }
@@ -408,6 +439,7 @@ private struct PrivacySettings: View {
             Section {
                 TextField("Search", text: $query, prompt: Text("Search Sites"))
                     .labelsHidden()
+
                 if !browsingData.hasLoadedSiteRecords {
                     ProgressView()
                         .frame(maxWidth: .infinity)
@@ -419,13 +451,16 @@ private struct PrivacySettings: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(record.displayName)
+
                                 Text(BrowsingData.summary(of: record))
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button("Remove") {
-                                Task { await browsingData.removeData(for: [record]) }
+                                Task {
+                                    await browsingData.removeData(for: [record])
+                                }
                             }
                         }
                     }
@@ -434,8 +469,11 @@ private struct PrivacySettings: View {
                 HStack {
                     Text("Website Data")
                     Spacer()
-                    Button("Remove All") { isConfirmingRemoveAll = true }
-                        .disabled(browsingData.siteRecords.isEmpty)
+
+                    Button("Remove All") {
+                        isConfirmingRemoveAll = true
+                    }
+                    .disabled(browsingData.siteRecords.isEmpty)
                 }
             }
         }
@@ -445,7 +483,9 @@ private struct PrivacySettings: View {
         }
         .confirmationDialog("Remove data stored by all websites?", isPresented: $isConfirmingRemoveAll) {
             Button("Remove All", role: .destructive) {
-                Task { await browsingData.removeData(for: browsingData.siteRecords) }
+                Task {
+                    await browsingData.removeData(for: browsingData.siteRecords)
+                }
             }
         } message: {
             Text("This signs you out of most websites, and can’t be undone.")
@@ -470,6 +510,7 @@ private struct SiteSettings: View {
                     Text("No sites have asked to use the camera or microphone.")
                         .foregroundStyle(.secondary)
                 }
+
                 ForEach(sites) { site in
                     HStack {
                         Text(site.site)
@@ -497,14 +538,19 @@ private struct SiteSettings: View {
                     Text("Sites you zoom in or out on are remembered here.")
                         .foregroundStyle(.secondary)
                 }
+
                 ForEach(levels, id: \.key) { host, level in
                     HStack {
                         Text(host)
                         Spacer()
+
                         Text(level, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
-                        removeButton { zoomLevels.setLevel(1, for: host) }
+
+                        removeButton {
+                            zoomLevels.setLevel(1, for: host)
+                        }
                     }
                 }
             } header: {
@@ -520,12 +566,18 @@ private struct SiteSettings: View {
                     HStack {
                         Text(site)
                         Spacer()
-                        removeButton { Task { await contentBlocker.removeException(site) } }
+                        removeButton {
+                            Task {
+                                await contentBlocker.removeException(site)
+                            }
+                        }
                     }
                 }
             } header: {
                 sectionHeader("Tracker Blocking Turned Off", isEmpty: contentBlocker.exceptions.isEmpty) {
-                    Task { await contentBlocker.removeAllExceptions() }
+                    Task {
+                        await contentBlocker.removeAllExceptions()
+                    }
                 }
             }
 
@@ -535,17 +587,24 @@ private struct SiteSettings: View {
                     Text("Every site is told it’s in Safari.")
                         .foregroundStyle(.secondary)
                 }
+
                 ForEach(sites, id: \.key) { site, identity in
                     HStack {
                         Text(site)
                         Spacer()
+
                         Picker("Identify as", selection: Binding(get: { identity },
                                                                  set: { compatibility.setIdentity($0, forSite: site) })) {
-                            ForEach(BrowserIdentity.allCases) { Text($0.shortTitle).tag($0) }
+                            ForEach(BrowserIdentity.allCases) {
+                                Text($0.shortTitle).tag($0)
+                            }
                         }
                         .labelsHidden()
                         .fixedSize()
-                        removeButton { compatibility.setIdentity(.safari, forSite: site) }
+
+                        removeButton {
+                            compatibility.setIdentity(.safari, forSite: site)
+                        }
                     }
                 }
             } header: {
@@ -605,13 +664,17 @@ private struct DownloadSettings: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(downloads.directory.path)
+
                     Button("Choose Folder…", action: chooseFolder)
+
                     if downloads.hasCustomDirectory {
                         Button("Use Downloads Folder") { downloads.resetDirectory() }
                     }
                 }
             }
+
             Toggle("Ask where to save each download", isOn: $asksWhereToSave)
+
             if let folderError {
                 Text(folderError).foregroundStyle(.red)
             }
@@ -624,8 +687,10 @@ private struct DownloadSettings: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.directoryURL = downloads.directory
+
         Task {
             guard await panel.begin() == .OK, let url = panel.url else { return }
+
             do {
                 try downloads.setDirectory(url)
                 asksWhereToSave = false
@@ -653,11 +718,11 @@ private struct ICloudSyncSection: View {
 
     private var statusText: String {
         switch sync.status {
-        case .unavailable: String(localized: "This build isn’t signed for iCloud.")
-        case .off: String(localized: "Each profile’s bookmarks and tabs stay on this Mac.")
-        case .syncing: String(localized: "Syncing…")
-        case .upToDate(let date): String(localized: "Up to date, \(date.formatted(.relative(presentation: .named))).")
-        case .failed(let message): String(localized: "Couldn’t sync: \(message)")
+            case .unavailable: String(localized: "This build isn’t signed for iCloud.")
+            case .off: String(localized: "Each profile’s bookmarks and tabs stay on this Mac.")
+            case .syncing: String(localized: "Syncing…")
+            case .upToDate(let date): String(localized: "Up to date, \(date.formatted(.relative(presentation: .named))).")
+            case .failed(let message): String(localized: "Couldn’t sync: \(message)")
         }
     }
 }

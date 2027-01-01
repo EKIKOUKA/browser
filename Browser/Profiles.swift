@@ -155,6 +155,11 @@ struct ProfileStorage: Hashable, Sendable {
         }
         guard let folder else { return }
         if isOriginal, let extensionsFolder { try? fileManager.removeItem(at: extensionsFolder) }
+        if isOriginal {
+            for suffix in ["", "-journal", "-wal", "-shm"] {
+                try? fileManager.removeItem(at: folder.appending(path: "History.sqlite" + suffix))
+            }
+        }
         try? fileManager.removeItem(at: isOriginal ? folder.appending(path: Self.historyFileName) : folder)
     }
 }
@@ -293,6 +298,10 @@ final class ProfileStore {
                     MainActor.assumeIsolated { Task { await sync.syncNow() } }
                 }
         }
+    }
+
+    func applyHistoryRetention(_ retention: HistoryRetention) {
+        for data in loaded.values { data.history.applyRetention(retention) }
     }
 
     /// The open web pages of a profile's normal windows, for its other devices.

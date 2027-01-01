@@ -66,7 +66,9 @@ final class BrowserImportTests: XCTestCase {
             INSERT INTO visits VALUES (1, 1, \(recent)), (2, 1, \(old)), (3, 2, \(recent));
             """)
 
-        let visits = try BrowserImporter.chromiumHistory(at: database, since: now.addingTimeInterval(-HistoryStore.maxAge))
+        let annual = try BrowserImporter.chromiumHistory(at: database, since: HistoryRetention.year.cutoff(at: now))
+        XCTAssertEqual(annual.count, 2)
+        let visits = try BrowserImporter.chromiumHistory(at: database, since: HistoryRetention.quarter.cutoff(at: now))
 
         XCTAssertEqual(visits.count, 1)
         XCTAssertEqual(visits.first?.url, URL(string: "https://swift.org/"))
@@ -117,7 +119,7 @@ final class BrowserImportTests: XCTestCase {
         let profiles = BrowserImporter.profiles(for: .firefox, in: folder.appending(path: "Firefox"))
         XCTAssertEqual(profiles.map(\.name), ["default-release"])
         let data = try BrowserImporter.read(.firefox, from: profile, bookmarks: true, history: true,
-                                            since: now.addingTimeInterval(-HistoryStore.maxAge))
+                                            since: HistoryRetention.year.cutoff(at: now))
 
         XCTAssertEqual(data.bookmarks.map(\.title), ["Mozilla", "Swift"])
         XCTAssertEqual(data.visits.map(\.url), [URL(string: "https://swift.org/")!])
@@ -227,7 +229,7 @@ final class BrowserImportTests: XCTestCase {
         """.utf8).write(to: export.appending(path: "History.json"))
         try Data("Title,URL,Username,Password\n".utf8).write(to: export.appending(path: "Passwords.csv"))
 
-        let data = try BrowserImporter.readExport(at: export, since: now.addingTimeInterval(-HistoryStore.maxAge))
+        let data = try BrowserImporter.readExport(at: export, since: HistoryRetention.year.cutoff(at: now))
 
         XCTAssertEqual(data.bookmarks, [
             ImportedBookmark(title: "Swift & Friends", url: URL(string: "https://swift.org/?a=1&b=2")!),
@@ -310,13 +312,13 @@ final class BrowserImportTests: XCTestCase {
         XCTAssertEqual(added, 1)
         XCTAssertEqual(bookmarks.bookmarks.map(\.title), ["Swift", "Apple"])
 
-        let history = HistoryStore(file: nil)
+        let history = HistoryStore(file: nil, retention: .year)
         let visitDate = now.addingTimeInterval(-60)
         history.recordVisit(to: URL(string: "https://swift.org")!, title: "Swift", at: visitDate)
         let imported = [
             HistoryVisit(url: URL(string: "https://swift.org")!, title: "Swift", date: visitDate.addingTimeInterval(0.2)),
             HistoryVisit(url: URL(string: "https://apple.com")!, title: "Apple", date: now.addingTimeInterval(-120)),
-            HistoryVisit(url: URL(string: "https://old.example")!, title: "Old", date: now.addingTimeInterval(-100 * 24 * 60 * 60)),
+            HistoryVisit(url: URL(string: "https://old.example")!, title: "Old", date: now.addingTimeInterval(-400 * 24 * 60 * 60)),
         ]
 
         let addedVisits = await history.importVisits(imported, now: now)
