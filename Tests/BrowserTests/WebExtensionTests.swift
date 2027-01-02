@@ -885,6 +885,32 @@ final class WebExtensionRuntimeTests: XCTestCase {
 /// Opt-in live check using unpacked Chrome Web Store packages supplied by the tester.
 @MainActor
 final class InstalledAdBlockerTests: XCTestCase {
+    func testStaticHeaderConditionsLeaveOriginalAndHeaderActionsIntact() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = """
+        {"declarative_net_request":{"rule_resources":[{"path":"rules.json","enabled":false},{"path":"rules.json"}]}}
+        """
+        try Data(manifest.utf8).write(to: root.appending(path: "manifest.json"))
+        let rules = """
+        [{"id":1,"condition":{"responseHeaders":[{"header":"x-ad"}]},"action":{"type":"block"}},
+         {"id":2,"condition":{"excludedResponseHeaders":[{"header":"x-test"}]},"action":{"type":"allow"}},
+         {"id":3,"condition":{"urlFilter":"example.org"},"action":{"type":"modifyHeaders",
+          "responseHeaders":[{"header":"x-test","operation":"remove"}]}}]
+        """
+        let file = root.appending(path: "rules.json")
+        try Data(rules.utf8).write(to: file)
+        var paths = [String]()
+        try ExtensionCompatibility.filteredRuleSets(in: root) { path, data in
+            paths.append(path)
+            let result = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+            XCTAssertEqual(result?.compactMap { $0["id"] as? Int }, [3])
+        }
+        XCTAssertEqual(paths, ["rules.json"])
+        XCTAssertEqual(try Data(contentsOf: file), Data(rules.utf8))
+    }
+
     func testFirstNavigationWithInstalledRules() async throws {
         let server = try await startTestServer()
         defer { server.cancel() }
@@ -905,7 +931,8 @@ final class InstalledAdBlockerTests: XCTestCase {
          "declarative_net_request":{"rule_resources":[{"id":"ads","enabled":true,"path":"rules.json"}]}}
         """.write(to: directory.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
         try """
-        [{"id":1,"priority":1,"action":{"type":"block"},"condition":{"urlFilter":"/88/tag.min.js","resourceTypes":["script"]}}]
+        [{"id":1,"priority":1,"action":{"type":"block"},"condition":{"urlFilter":"/88/tag.min.js","resourceTypes":["script"]}},
+         {"id":2,"action":{"type":"block"},"condition":{"urlFilter":"/control.js","responseHeaders":[{"header":"x-ad"}]}}]
         """.write(to: directory.appending(path: "rules.json"), atomically: true, encoding: .utf8)
         try "document.addEventListener('DOMContentLoaded', () => document.body.dataset.injected = 'yes');"
             .write(to: directory.appending(path: "start.js"), atomically: true, encoding: .utf8)

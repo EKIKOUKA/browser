@@ -63,7 +63,7 @@ final class WebExtensionStore {
     @ObservationIgnored private var startup: Task<Void, Never>?
     @ObservationIgnored private var loadAttempts: [String: UUID] = [:]
     @ObservationIgnored private var removingRuntimeIDs: Set<String> = []
-    @ObservationIgnored private var resourceCopies: [String: SafariResources] = [:]
+    @ObservationIgnored private var resourceCopies: [String: ExtensionResources] = [:]
     let controller: WKWebExtensionController
     /// Whether extensions can be installed, which needs a folder to keep them in.
     let canInstall: Bool
@@ -466,16 +466,29 @@ final class WebExtensionStore {
         do {
             let runtimeID = Self.runtimeIdentifier(for: record)
             let webExtension: WKWebExtension
-            var copy: SafariResources?
+            var copy: ExtensionResources?
             if runtimeID == "net.tampermonkey.SafariWebExt.Extension (G3XV72R5TC)",
                case .app(let path) = record.source, let resources = Bundle(path: path)?.resourceURL {
-                let staged = try await Task.detached { try SafariResources(tampermonkey: resources) }.value
+                let staged = try await Task.detached { try ExtensionResources(tampermonkey: resources) }.value
                 copy = staged
                 webExtension = try await WKWebExtension(resourceBaseURL: staged.directory)
-            } else if let suppliedExtension {
-                webExtension = suppliedExtension
+            } else if case .app(let path) = record.source {
+                if let suppliedExtension {
+                    webExtension = suppliedExtension
+                } else {
+                    guard let bundle = Bundle(path: path) else { throw CocoaError(.fileReadNoSuchFile) }
+                    webExtension = try await WKWebExtension(appExtensionBundle: bundle)
+                }
             } else {
-                webExtension = try await makeExtension(for: record)
+                let directory = try await fileURL(forID: id)
+                copy = try await Task.detached {
+                    try ExtensionResources.filteringUnsupportedConditions(in: directory)
+                }.value
+                if copy == nil, let suppliedExtension {
+                    webExtension = suppliedExtension
+                } else {
+                    webExtension = try await WKWebExtension(resourceBaseURL: copy?.directory ?? directory)
+                }
             }
             guard loadAttempts[id] == attempt, let record = self.record(withID: id), record.isEnabled else { return }
             let context = WKWebExtensionContext(for: webExtension)
@@ -564,36 +577,39 @@ final class WebExtensionStore {
         actionRevision += 1
     }
 
-    // Safari Tampermonkey only recognises its own UI on Safari’s extension scheme.
-    // Adapt that one constant in a private copy. Keep WebKit’s native event objects
-    // intact: proxying them prevents runtime.onMessage and onConnect delivery.
-    private final class SafariResources: Sendable {
+    private final class ExtensionResources: Sendable {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
 
-        init(tampermonkey resources: URL) throws {
-            let manager = FileManager.default
+        private init(copying resources: URL) throws {
             do {
-                try manager.copyItem(at: resources, to: directory)
-                let script = directory.appending(path: "background.js")
-                let source = try String(contentsOf: script, encoding: .utf8)
-                let adapted = source.replacingOccurrences(of: #"INTERNAL_PAGE_PROTOCOLS:["safari-web-extension:"]"#,
-                                                          with: #"INTERNAL_PAGE_PROTOCOLS:["webkit-extension:"]"#)
-                if adapted != source { try adapted.write(to: script, atomically: true, encoding: .utf8) }
+                try FileManager.default.copyItem(at: resources, to: directory)
             } catch {
-                try? manager.removeItem(at: directory)
+                try? FileManager.default.removeItem(at: directory)
                 throw error
             }
         }
 
-        deinit { try? FileManager.default.removeItem(at: directory) }
-    }
-
-    private func makeExtension(for record: InstalledExtension) async throws -> WKWebExtension {
-        if case .app(let path) = record.source {
-            guard let bundle = Bundle(path: path) else { throw CocoaError(.fileReadNoSuchFile) }
-            return try await WKWebExtension(appExtensionBundle: bundle)
+        // Safari Tampermonkey only recognises its own UI on Safari’s extension scheme.
+        convenience init(tampermonkey resources: URL) throws {
+            try self.init(copying: resources)
+            let script = directory.appending(path: "background.js")
+            let source = try String(contentsOf: script, encoding: .utf8)
+            let adapted = source.replacingOccurrences(of: #"INTERNAL_PAGE_PROTOCOLS:["safari-web-extension:"]"#,
+                                                      with: #"INTERNAL_PAGE_PROTOCOLS:["webkit-extension:"]"#)
+            if adapted != source { try adapted.write(to: script, atomically: true, encoding: .utf8) }
         }
-        return try await WKWebExtension(resourceBaseURL: await fileURL(forID: record.id))
+
+        static func filteringUnsupportedConditions(in resources: URL) throws -> ExtensionResources? {
+            var copy: ExtensionResources?
+            try ExtensionCompatibility.filteredRuleSets(in: resources) { path, data in
+                let destination = try copy ?? ExtensionResources(copying: resources)
+                copy = destination
+                try data.write(to: destination.directory.appending(path: path), options: .atomic)
+            }
+            return copy
+        }
+
+        deinit { try? FileManager.default.removeItem(at: directory) }
     }
 
     /// Tampermonkey for Safari expects its signed bundle and team identity in runtime.id.

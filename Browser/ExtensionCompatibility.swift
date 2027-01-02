@@ -343,6 +343,39 @@ enum ExtensionCompatibility: Sendable {
         }
     }
 
+    // WebKit accepts response header edits in an action but ignores header predicates
+    // in a condition. Keeping the rest of such a rule would broaden its scope.
+    static func filteredRuleSets(in directory: URL, write: (String, Data) throws -> Void) throws {
+        let manifest = try Data(contentsOf: directory.appending(path: "manifest.json"))
+        let object = try JSONSerialization.jsonObject(with: manifest, options: .json5Allowed) as? [String: Any]
+        guard let dnr = object?["declarative_net_request"] as? [String: Any],
+              let resources = dnr["rule_resources"] as? [[String: Any]] else { return }
+
+        let root = directory.resolvingSymlinksInPath()
+        let keys = ["responseHeaders", "excludedResponseHeaders"]
+        let markers = keys.map { Data(("\"" + $0 + "\"").utf8) }
+
+        for path in Set(resources.compactMap({ $0["path"] as? String })) {
+            guard !path.split(separator: "/").contains("..") else { continue }
+            let file = root.appending(path: path)
+            guard file.resolvingSymlinksInPath().path == file.path,
+                  file.path.hasPrefix(root.path + "/") else { continue }
+
+            let data = try Data(contentsOf: file, options: .mappedIfSafe)
+            guard markers.contains(where: { data.range(of: $0) != nil }),
+                  let rules = try JSONSerialization.jsonObject(with: data, options: .json5Allowed) as? [[String: Any]]
+            else { continue }
+
+            let supported = rules.filter { rule in
+                guard let condition = rule["condition"] as? [String: Any] else { return true }
+                return !keys.contains { condition[$0] != nil }
+            }
+            if supported.count != rules.count {
+                try write(path, JSONSerialization.data(withJSONObject: supported, options: .withoutEscapingSlashes))
+            }
+        }
+    }
+
     /// Adds the compatibility script to an unpacked extension: before its background script, and at the top of every
     /// page it has. Patching twice changes nothing.
     static func patch(directory: URL, extensionID: String, fileManager: FileManager = .default) throws {
