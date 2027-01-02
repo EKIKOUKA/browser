@@ -821,6 +821,41 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(compactTabs, true)
     }
 
+    func testEditorCanConsumeSaveShortcut() async throws {
+        // A test host may be running behind another app.
+        final class EditorWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        let browser = BrowserModel()
+        let tab = try XCTUnwrap(browser.activeTab)
+        let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = tab.contentView
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        browser.window = window
+        browser.open(page(titled: "Editor"))
+        try await waitUntil { !tab.isLoading && tab.pageTitle == "Editor" }
+        let web = try XCTUnwrap(tab.webView)
+        _ = try await web.evaluateJavaScript("""
+            document.addEventListener('keydown', e => {
+                if (e.metaKey && e.key === 's') { e.preventDefault(); document.title = 'Saved'; }
+            }, {once: true});
+            """)
+        XCTAssertTrue(window.makeFirstResponder(web))
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                  timestamp: 1, windowNumber: window.windowNumber, context: nil,
+                                                  characters: "s", charactersIgnoringModifiers: "s",
+                                                  isARepeat: false, keyCode: 1))
+        web.keyDown(with: event)
+        try await waitUntil { tab.pageTitle == "Saved" }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(window.attachedSheet)
+        web.keyDown(with: event)
+        try await waitUntil(timeout: .seconds(3)) { window.attachedSheet != nil }
+        (window.attachedSheet as? NSSavePanel)?.cancel(nil)
+    }
+
     func testFindShortcutFollowsInspectorFocus() async throws {
         let browser = BrowserModel()
         let tab = try XCTUnwrap(browser.activeTab)

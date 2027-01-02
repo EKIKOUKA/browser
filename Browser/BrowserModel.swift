@@ -133,6 +133,7 @@ final class BrowserModel {
         let configuration = BrowserTab.makeConfiguration()
         configuration.websiteDataStore = websiteDataStore
         contentBlocker.attach(configuration.userContentController)
+        PageSaveShortcut.install(in: configuration.userContentController, browser: self)
         if let extensions { configuration.webExtensionController = extensions.controller }
         Passkeys.shared.requestAuthorizationIfNeeded()
         if passwords != nil {

@@ -722,7 +722,13 @@ struct BrowserWindow: View {
 
         if key == "s", eventWindow === browser.window,
            eventWindow.attachedSheet == nil, NSApp.modalWindow == nil, browser.canSaveActivePage {
-            if !event.isARepeat { browser.saveActivePage() }
+            guard !event.isARepeat else { return true }
+            if let web = browser.activeTab?.webView, let focused = eventWindow.firstResponder as? NSView,
+               focused === web || focused.isDescendant(of: web) {
+                focused.keyDown(with: event)
+            } else {
+                browser.saveActivePage()
+            }
             return true
         }
         if key == "w" {
@@ -1196,5 +1202,33 @@ struct PageLoadingProgress: View {
                 }
             }
         }
+    }
+}
+
+/// Give editors the real key event. Only fall back to Save Page after DOM dispatch finishes.
+@MainActor
+final class PageSaveShortcut: NSObject, WKScriptMessageHandler {
+    private weak var browser: BrowserModel?
+
+    static func install(in controller: WKUserContentController, browser: BrowserModel) {
+        let handler = PageSaveShortcut()
+        handler.browser = browser
+        let world = WKContentWorld.world(name: "Browser.PageSave")
+        controller.add(handler, contentWorld: world, name: "savePage")
+        controller.addUserScript(WKUserScript(source: """
+            window.addEventListener("keydown", event => {
+                if (!event.isTrusted || event.repeat || !event.metaKey || event.ctrlKey ||
+                    event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+                setTimeout(() => {
+                    if (!event.defaultPrevented) window.webkit.messageHandlers.savePage.postMessage(null);
+                }, 0);
+            }, true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let browser, let web = message.webView, web === browser.activeTab?.webView,
+              let window = web.window, window.isKeyWindow else { return }
+        browser.saveActivePage()
     }
 }
