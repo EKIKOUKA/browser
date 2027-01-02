@@ -221,6 +221,51 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(browser.activeTabID, active)
     }
 
+    func testFullScreenTabMenuTargetsBackgroundTab() async throws {
+        let browser = BrowserModel()
+        let first = try XCTUnwrap(browser.activeTabID)
+        browser.addTab()
+        let host = NSHostingView(rootView: TabStrip(browser: browser, layout: .compact,
+                                                   isFullScreen: true, hoverCardTabID: .constant(nil)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 52),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        func anchor(_ view: NSView) -> TabMenuView? {
+            if let anchor = view as? TabMenuView { return anchor }
+            return view.subviews.lazy.compactMap(anchor).first
+        }
+        host.layoutSubtreeIfNeeded()
+        try await waitUntil { (anchor(host)?.visibleRect.width ?? 0) > 450 }
+        let strip = try XCTUnwrap(anchor(host))
+        XCTAssertNil(strip.menuAt?(CGPoint(x: 100, y: 0)))
+        let point = CGPoint(x: 100, y: strip.bounds.midY)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown,
+            location: strip.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        @MainActor final class Tracking: NSObject {
+            var menu: NSMenu?
+            @objc func opened(_ note: Notification) {
+                guard let menu = note.object as? NSMenu else { return }
+                self.menu = menu
+                RunLoop.main.perform(inModes: [.eventTracking, .common]) { menu.cancelTracking() }
+            }
+        }
+        let tracking = Tracking()
+        NotificationCenter.default.addObserver(tracking, selector: #selector(Tracking.opened(_:)),
+                                               name: NSMenu.didBeginTrackingNotification, object: nil)
+        defer { NotificationCenter.default.removeObserver(tracking) }
+        NSApp.sendEvent(event)
+        let menu = try XCTUnwrap(tracking.menu)
+        menu.update()
+        let pin = menu.indexOfItem(withTitle: String(localized: "Pin Tab"))
+        XCTAssertGreaterThanOrEqual(pin, 0)
+        if pin >= 0 { menu.performActionForItem(at: pin) }
+        try await waitUntil { browser.tab(withID: first)?.isPinned == true }
+        XCTAssertFalse(browser.activeTab?.isPinned == true)
+    }
+
     func testCompactTabStripCentersAndGrowsToAvailableWidth() async throws {
         let browser = BrowserModel()
         let (window, scroll) = try compactTabStripWindow(for: browser, width: 1200)

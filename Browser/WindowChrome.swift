@@ -186,14 +186,6 @@ final class BrowserWindowCloseDelegate: NSObject, NSWindowDelegate {
         return forwardedDelegate?.windowShouldClose?(sender) ?? true
     }
 
-    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions)
-        -> NSApplication.PresentationOptions {
-        var options = forwardedDelegate?.window?(window, willUseFullScreenPresentationOptions: proposedOptions)
-            ?? proposedOptions
-        if options.contains(.autoHideMenuBar) { options.insert(.autoHideToolbar) }
-        return options
-    }
-
     override func responds(to selector: Selector!) -> Bool {
         super.responds(to: selector) || forwardedDelegate?.responds(to: selector) == true
     }
@@ -229,6 +221,7 @@ struct WindowChromeConfigurator: NSViewRepresentable {
         view.handleKeyDown = handleKeyDown
         view.handleNativeClose = handleNativeClose
         view.titlebarHeight = titlebarHeight
+        view.configureTabToolbar()
         view.updateFullScreenAccessory(fullScreenAccessory, height: fullScreenAccessoryHeight)
     }
 }
@@ -239,7 +232,7 @@ final class WindowChromeView: NSView {
     var onClose: (() -> Void)?
     var handleKeyDown: ((NSEvent) -> Bool)?
     var handleNativeClose: (() -> Bool)?
-    private var keyMonitor: Any?
+    private var eventMonitor: Any?
     private var fullScreenAccessoryController: NSTitlebarAccessoryViewController?
     private let closeDelegate = BrowserWindowCloseDelegate()
     private weak var observedWindow: NSWindow?
@@ -261,13 +254,13 @@ final class WindowChromeView: NSView {
         observedWindow = window
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        keyMonitor = nil
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+        eventMonitor = nil
         onWindowChange?(window)
         guard let window else { return }
         closeDelegate.handleClose = { [weak self] in self?.handleNativeClose?() == true }
         installCloseDelegateIfNeeded()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated { self?.handleKeyDown?(event) == true }
             return handled ? nil : event
         }
@@ -301,6 +294,7 @@ final class WindowChromeView: NSView {
         })
         DispatchQueue.main.async { [weak self] in
             self?.installCloseDelegateIfNeeded()
+            self?.configureTabToolbar()
             self?.layoutWindowButtons()
         }
     }
@@ -335,9 +329,18 @@ final class WindowChromeView: NSView {
         }
     }
 
+    // The compact strip draws its own titles. AppKit's label row would be
+    // empty, and its display-mode menu takes precedence over the tab menu.
+    func configureTabToolbar() {
+        guard let toolbar = window?.toolbar else { return }
+        if toolbar.allowsDisplayModeCustomization { toolbar.allowsDisplayModeCustomization = false }
+        if toolbar.displayMode != .iconOnly { toolbar.displayMode = .iconOnly }
+    }
+
     // AppKit sometimes moves the toolbar into its reveal window one full row
     // outside the titlebar. Leave the reveal window and its animation untouched.
     private func alignFullScreenToolbar() {
+        configureTabToolbar()
         guard let window, window.styleMask.contains(.fullScreen),
               var row = window.toolbar?.items.first?.view,
               let revealWindow = row.window, revealWindow !== window else { return }

@@ -125,7 +125,9 @@ struct BrowserWindow: View {
     @AppStorage(BookmarksBarVisibility.storageKey) private var bookmarksBarVisibility = BookmarksBarVisibility.always
     @AppStorage(TabLayout.storageKey) private var tabLayout = TabLayout.compact
 
-    private var showsTopChrome: Bool { !isFullScreen || showsFullScreenAddress }
+    private var showsTopChrome: Bool { !isFullScreen || (showsFullScreenAddress && !showsCompactTabs) }
+
+    private var pinsCompactToolbar: Bool { isFullScreen && isEditingCompactAddress }
 
     private var showsCompactTabs: Bool { tabLayout == .compact }
 
@@ -197,7 +199,7 @@ struct BrowserWindow: View {
             }
         }
         .toolbar {
-            if isFullScreen && showsCompactTabs && !showsFullScreenAddress {
+            if isFullScreen && showsCompactTabs {
                 ToolbarItem(placement: .principal) {
                     navigationRow(leading: 0)
                         .frame(minWidth: 120, idealWidth: fullScreenToolbarWidth, maxWidth: fullScreenToolbarWidth)
@@ -207,6 +209,9 @@ struct BrowserWindow: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        // Keep a single tab strip mounted while the system moves the toolbar
+        // between the reveal window and the main window.
+        .windowToolbarFullScreenVisibility(pinsCompactToolbar ? .visible : .onHover)
         .overlayPreferenceValue(TabFrameKey.self) { tabFrames in
             hoverCard(tabFrames: tabFrames)
                 .privateChrome(browser.isPrivate)
@@ -216,7 +221,10 @@ struct BrowserWindow: View {
                 .privateChrome(browser.isPrivate)
         }
         .animation(.snappy(duration: 0.25), value: tabLayout)
-        .onChange(of: tabLayout) { _, _ in hoverCardTabID = nil }
+        .onChange(of: tabLayout) { _, _ in
+            hoverCardTabID = nil
+            if isFullScreen { finishEditingAddress() }
+        }
         .onChange(of: showsCompactTabs) { _, _ in compactAddressTabID = nil }
         .onChange(of: isFullScreen) { _, _ in
             showsFullScreenAddress = false
@@ -224,7 +232,7 @@ struct BrowserWindow: View {
             hoverCardTabID = nil
         }
         .onChange(of: browser.addressFocusRequest) { _, _ in
-            if isFullScreen { showsFullScreenAddress = true }
+            if isFullScreen && !showsCompactTabs { showsFullScreenAddress = true }
             if showsCompactTabs { compactAddressTabID = browser.activeTabID }
         }
         .background {
@@ -324,9 +332,9 @@ struct BrowserWindow: View {
 
     @ViewBuilder
     private func suggestionList(below anchor: Anchor<CGRect>?) -> some View {
-        if let anchor, !suggestions.isEmpty {
+        if !suggestions.isEmpty, anchor != nil || pinsCompactToolbar {
             GeometryReader { geometry in
-                let frame = geometry[anchor]
+                let frame = anchor.map { geometry[$0] } ?? toolbarEditorFrame(in: geometry.size)
                 let width = min(max(frame.width, 440), max(0, geometry.size.width - 16))
                 let x = max(8, min(frame.midX - width / 2, geometry.size.width - width - 8))
                 let y = frame.maxY + 6
@@ -339,6 +347,19 @@ struct BrowserWindow: View {
             }
             .transition(.opacity)
         }
+    }
+
+    // Toolbar preferences don't cross the AppKit hosting boundary. Use the
+    // field editor's screen position to anchor suggestions in the content overlay.
+    private func toolbarEditorFrame(in size: CGSize) -> CGRect {
+        let fallback = CGRect(x: size.width / 2 - 220, y: 0, width: 440, height: windowChromeHeight)
+        guard let window = browser.window, let content = window.contentView,
+              let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+              let field = editor.delegate as? NSTextField, let host = field.window else { return fallback }
+        let screenFrame = host.convertToScreen(field.convert(field.bounds, to: nil))
+        let bounds = window.convertToScreen(content.convert(content.bounds, to: nil))
+        return CGRect(x: screenFrame.minX - bounds.minX, y: 0, width: screenFrame.width,
+                      height: max(windowChromeHeight, bounds.maxY - screenFrame.minY))
     }
 
     // MARK: Address bar
@@ -453,8 +474,7 @@ struct BrowserWindow: View {
     }
 
     private var fullScreenAccessory: AnyView? {
-        // Address suggestions live in the main SwiftUI view. Keep that editor in the
-        // content area while it has been explicitly requested.
+        // Non-compact layouts still edit the address in the content area.
         guard isFullScreen, !showsFullScreenAddress else { return nil }
         if showsCompactTabs {
             return fullScreenBookmarks

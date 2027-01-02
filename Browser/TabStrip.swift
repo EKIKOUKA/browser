@@ -38,7 +38,13 @@ struct TabStrip: View {
                 case .horizontal: horizontalStrip
                 case .compact:
                     CompactTabStrip(browser: browser, hoveredTabID: $hoveredTabID,
-                                    addressBar: compactAddressBar, row: { tab, index, width, clip, isDragging in
+                                    addressBar: compactAddressBar, fullScreen: isFullScreen,
+                                    makeMenu: { id in
+                        guard let index = browser.tabs.firstIndex(where: { $0.id == id }) else { return nil }
+                        hoverCardTabID = nil
+                        suppressedHoverCardTabID = id
+                        return NSHostingMenu(rootView: tabMenu(for: browser.tabs[index], at: index))
+                    }, row: { tab, index, width, clip, isDragging in
                         tabItem(for: tab, at: index, width: width, clip: clip, isDragging: isDragging)
                     }, onDragStart: { id in
                         hoverCardTabID = nil
@@ -529,11 +535,49 @@ private struct TabClip: Shape {
     }
 }
 
+// AppKit can route contextual clicks to the toolbar or its scroll view.
+// Resolve the tab in the strip's own coordinates before either handles the click.
+private struct TabMenuAnchor: NSViewRepresentable {
+    let menuAt: (CGPoint) -> NSMenu?
+
+    func makeNSView(context: Context) -> TabMenuView { TabMenuView() }
+    func updateNSView(_ view: TabMenuView, context: Context) { view.menuAt = menuAt }
+}
+
+final class TabMenuView: NSView {
+    var menuAt: ((CGPoint) -> NSMenu?)?
+    private var monitor: Any?
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+            let handled = MainActor.assumeIsolated { self?.presentMenu(for: event) == true }
+            return handled ? nil : event
+        }
+    }
+
+    private func presentMenu(for event: NSEvent) -> Bool {
+        guard event.type == .rightMouseDown || event.modifierFlags.contains(.control),
+              let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        guard visibleRect.contains(point), let menu = menuAt?(point) else { return false }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return true
+    }
+}
+
 /// The compact layout supplies tab placement while the scroll view handles scrolling and edge bounce.
 private struct CompactTabStrip<Row: View>: View {
     let browser: BrowserModel
     @Binding var hoveredTabID: UUID?
     let addressBar: AnyView?
+    let fullScreen: Bool
+    let makeMenu: (UUID) -> NSMenu?
     @ViewBuilder var row: (BrowserTab, Int, CGFloat, TabClip, Bool) -> Row
     let onDragStart: (UUID) -> Void
 
@@ -595,6 +639,15 @@ private struct CompactTabStrip<Row: View>: View {
             }
             .coordinateSpace(name: "CompactTabRow")
             .padding(.horizontal, CompactTabLayout.inset)
+            .background {
+                if fullScreen {
+                    TabMenuAnchor { point in
+                        guard let id = tabID(at: point, in: layout, offset: offset),
+                              addressBar == nil || id != layout.activeID else { return nil }
+                        return makeMenu(id)
+                    }
+                }
+            }
             .overlay(alignment: .leading) { addressEditor(in: layout, offset: offset) }
             .contentShape(Capsule())
             .onContinuousHover { phase in
@@ -689,15 +742,15 @@ private struct CompactTabStrip<Row: View>: View {
     }
 
     private func updateHover(at point: CGPoint?, in layout: CompactTabLayout, offset: CGFloat) {
-        guard let point, drag == nil,
-              abs(point.y - BrowserChrome.compactBandHeight / 2) <= BrowserChrome.compactTabHeight / 2 else {
-            hoveredTabID = nil
-            return
-        }
+        hoveredTabID = point.flatMap { tabID(at: $0, in: layout, offset: offset) }
+    }
 
+    private func tabID(at point: CGPoint, in layout: CompactTabLayout, offset: CGFloat) -> UUID? {
+        guard drag == nil,
+              abs(point.y - BrowserChrome.compactBandHeight / 2) <= BrowserChrome.compactTabHeight / 2 else { return nil }
         let x = point.x - CompactTabLayout.inset
         // The visible parts of the tabs don't overlap, so at most one is under the pointer.
-        hoveredTabID = layout.slots.first { slot in
+        return layout.slots.first { slot in
             let start = layout.position(of: slot, offset: offset)
             let hidden = layout.hidden(in: slot, at: start, offset: offset, underDocked: true)
             return x >= start + hidden.leading && x < start + slot.width - hidden.trailing

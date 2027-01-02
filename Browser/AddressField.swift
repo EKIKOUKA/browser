@@ -95,9 +95,15 @@ struct AddressField: NSViewRepresentable {
         func monitorOutsideClicks(for field: FocusableTextField) {
             mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak field] event in
                 MainActor.assumeIsolated {
-                    guard let field, let window = field.window, event.window === window,
-                          field.currentEditor() != nil,
-                          !field.convert(field.bounds, to: nil).contains(event.locationInWindow) else { return }
+                    guard let field, let window = field.window, let editor = field.currentEditor(),
+                          let clickedWindow = event.window else { return }
+                    // In full screen the toolbar has its own window, but the main
+                    // window shares the field editor while the address is focused.
+                    if clickedWindow === window {
+                        if field.convert(field.bounds, to: nil).contains(event.locationInWindow) { return }
+                    } else if clickedWindow.firstResponder !== editor {
+                        return
+                    }
                     window.makeFirstResponder(nil)
                 }
                 return event
